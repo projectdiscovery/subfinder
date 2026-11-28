@@ -12,6 +12,7 @@ import (
 	"time"
 
 	jsoniter "github.com/json-iterator/go"
+	"golang.org/x/net/publicsuffix"
 
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping"
 )
@@ -135,16 +136,22 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 				}
 			}
 
-			for _, subdomain := range securityTrailsResponse.Subdomains {
+			// The subdomains endpoint ignores a subdomain input and returns
+			// labels relative to the apex, so names are built from the apex
+			// and kept only when they fall under the queried domain.
+			apex, err := publicsuffix.EffectiveTLDPlusOne(domain)
+			if err != nil {
+				apex = domain
+			}
+			for _, label := range securityTrailsResponse.Subdomains {
 				select {
 				case <-ctx.Done():
 					return
 				default:
 				}
-				if strings.HasSuffix(subdomain, ".") {
-					subdomain += domain
-				} else {
-					subdomain = subdomain + "." + domain
+				subdomain := strings.TrimSuffix(label, ".") + "." + apex
+				if !strings.HasSuffix(subdomain, "."+domain) {
+					continue
 				}
 				results <- subscraping.Result{Source: s.Name(), Type: subscraping.Subdomain, Value: subdomain}
 				stats.Results++
@@ -173,8 +180,10 @@ func (s *Source) IsDefault() bool {
 	return true
 }
 
+// HasRecursiveSupport is false because the API answers a subdomain query
+// with the apex's results.
 func (s *Source) HasRecursiveSupport() bool {
-	return true
+	return false
 }
 
 func (s *Source) KeyRequirement() subscraping.KeyRequirement {
