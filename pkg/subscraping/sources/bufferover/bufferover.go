@@ -66,7 +66,7 @@ func (s *Source) getData(ctx context.Context, sourceURL string, keys *subscrapin
 		return session.Get(ctx, sourceURL, "", map[string]string{"x-api-key": key})
 	})
 
-	if err != nil && resp == nil {
+	if err != nil {
 		results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
 		stats.Errors++
 		session.DiscardHTTPResponse(resp)
