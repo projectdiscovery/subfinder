@@ -63,4 +63,9 @@ func TestSecuritytrailsSubdomainLabels(t *testing.T) {
 	require.Equal(t, []string{"www.example.com", "dev.example.com", "api.dev.example.com", "x.api.dev.example.com"}, run(t, "example.com", labels))
 	require.Equal(t, []string{"api.dev.example.com", "x.api.dev.example.com"}, run(t, "dev.example.com", labels))
 	require.Equal(t, []string{"www.example.co.uk"}, run(t, "example.co.uk", []string{"www"}))
+	require.Equal(t, []string{"www.Example.co.uk"}, run(t, "Example.co.uk", []string{"www"}))
+
+	privateLabels := []string{"www", "foo.cloud", "api.foo.cloud"}
+	require.Equal(t, []string{"foo.cloud.fedoraproject.org", "api.foo.cloud.fedoraproject.org"}, run(t, "cloud.fedoraproject.org", privateLabels))
+	require.Equal(t, []string{"api.foo.cloud.fedoraproject.org"}, run(t, "foo.cloud.fedoraproject.org", privateLabels))
 }

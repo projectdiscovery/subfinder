@@ -12,7 +12,7 @@ import (
 	"time"
 
 	jsoniter "github.com/json-iterator/go"
-	"golang.org/x/net/publicsuffix"
+	"github.com/weppos/publicsuffix-go/publicsuffix"
 
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping"
 )
@@ -139,9 +139,16 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			// The subdomains endpoint ignores a subdomain input and returns
 			// labels relative to the apex, so names are built from the apex
 			// and kept only when they fall under the queried domain.
-			apex, err := publicsuffix.EffectiveTLDPlusOne(domain)
+			apex, err := publicsuffix.DomainFromListWithOptions(publicsuffix.DefaultList, domain, &publicsuffix.FindOptions{
+				IgnorePrivate: true,
+				DefaultRule:   publicsuffix.DefaultRule,
+			})
 			if err != nil {
 				apex = domain
+			} else {
+				// Keep the query's casing when qualifying and filtering labels.
+				labels := strings.Split(domain, ".")
+				apex = strings.Join(labels[len(labels)-strings.Count(apex, ".")-1:], ".")
 			}
 			for _, label := range securityTrailsResponse.Subdomains {
 				select {
