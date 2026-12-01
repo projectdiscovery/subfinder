@@ -40,6 +40,10 @@ func (options *Options) validateOptions() error {
 		return errors.New("max-time must be positive")
 	}
 
+	if options.RecursiveZones < 0 {
+		return errors.New("recursive-zones cannot be negative")
+	}
+
 	// Always remove wildcard with hostip
 	if options.HostIP && !options.RemoveWildcard {
 		return errors.New("hostip flag must be used with RemoveWildcard option")

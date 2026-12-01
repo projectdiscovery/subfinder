@@ -293,3 +293,15 @@ func selectSources(available []subscraping.Source, byName map[string]subscraping
 
 	return agent
 }
+
+// RecursiveOnly returns an agent sharing the sources of a that can enumerate
+// a sub-zone of a domain.
+func (a *Agent) RecursiveOnly() *Agent {
+	var sources []subscraping.Source
+	for _, source := range a.sources {
+		if source.HasRecursiveSupport() {
+			sources = append(sources, source)
+		}
+	}
+	return &Agent{sources: sources}
+}
