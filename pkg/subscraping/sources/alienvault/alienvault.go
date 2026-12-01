@@ -56,7 +56,13 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			return session.Get(ctx, fmt.Sprintf("https://otx.alienvault.com/api/v1/indicators/domain/%s/passive_dns", domain), "",
 				map[string]string{"Authorization": "Bearer " + key})
 		})
-		if err != nil && resp == nil {
+		if err != nil {
+			// A rejected request carries its reason, such as an authentication
+			// hint, only in the body.
+			var response alienvaultResponse
+			if resp != nil && json.NewDecoder(resp.Body).Decode(&response) == nil && response.Detail != "" {
+				err = fmt.Errorf("%w: %s", err, response.Detail)
+			}
 			results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
 			stats.Errors++
 			session.DiscardHTTPResponse(resp)
@@ -64,7 +70,6 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 		}
 
 		var response alienvaultResponse
-		// Get the response body and decode
 		err = json.NewDecoder(resp.Body).Decode(&response)
 		if err != nil {
 			results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
@@ -78,6 +83,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			results <- subscraping.Result{
 				Source: s.Name(), Type: subscraping.Error, Error: fmt.Errorf("%s, %s", response.Detail, response.Error),
 			}
+			stats.Errors++
 			return
 		}
 
