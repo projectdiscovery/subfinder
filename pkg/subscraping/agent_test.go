@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/gologger/levels"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -168,4 +170,26 @@ func (s *stringReader) Read(p []byte) (int, error) {
 	n := copy(p, s.data[s.pos:])
 	s.pos += n
 	return n, nil
+}
+
+func TestHTTPRequestWrapper_DebugLogKeepsFailedBody(t *testing.T) {
+	gologger.DefaultLogger.SetMaxLevel(levels.LevelDebug)
+	t.Cleanup(func() { gologger.DefaultLogger.SetMaxLevel(levels.LevelInfo) })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"detail":"Please authenticate."}`)
+	}))
+	defer server.Close()
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL, nil)
+	require.NoError(t, err)
+
+	resp, err := httpRequestWrapper(server.Client(), req, 0)
+	require.Error(t, err)
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Equal(t, `{"detail":"Please authenticate."}`, string(body))
 }

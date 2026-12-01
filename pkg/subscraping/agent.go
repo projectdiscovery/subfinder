@@ -187,6 +187,12 @@ func httpRequestWrapper(client *http.Client, request *http.Request, maxResponseB
 		gologger.Debug().MsgFunc(func() string {
 			buffer := new(bytes.Buffer)
 			_, _ = buffer.ReadFrom(response.Body)
+			// Sources read the failure reason from this body, so hand it back
+			// while keeping the original Close, which releases the connection.
+			response.Body = struct {
+				io.Reader
+				io.Closer
+			}{bytes.NewReader(buffer.Bytes()), response.Body}
 			return fmt.Sprintf("Response for failed request against %s:\n%s", requestURL, buffer.String())
 		})
 		return response, &StatusCodeError{StatusCode: response.StatusCode, URL: requestURL}
