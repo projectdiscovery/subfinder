@@ -3,6 +3,7 @@ package builtwith
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -16,6 +17,9 @@ import (
 
 type response struct {
 	Results []resultItem `json:"Results"`
+	Errors  []struct {
+		Message string `json:"Message"`
+	} `json:"Errors"`
 }
 
 type resultItem struct {
@@ -82,6 +86,12 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			return
 		}
 		session.DiscardHTTPResponse(resp)
+		// The API reports failures such as an invalid key with HTTP 200.
+		if len(data.Errors) > 0 {
+			results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: errors.New(data.Errors[0].Message)}
+			stats.Errors++
+			return
+		}
 		for _, result := range data.Results {
 			for _, path := range result.Result.Paths {
 				select {
