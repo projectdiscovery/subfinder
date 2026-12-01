@@ -115,7 +115,6 @@ var (
 		"driftnet",
 		"hackertarget",
 		"scanmalware",
-		"securitytrails",
 		"shodanct",
 		"virustotal",
 		"leakix",
