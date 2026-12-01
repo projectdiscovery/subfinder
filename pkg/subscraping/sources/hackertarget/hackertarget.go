@@ -135,8 +135,12 @@ func (s *Source) Statistics() subscraping.Statistics {
 
 // isErrorBody reports whether the first line of a response is an API error.
 // The API sends errors such as "error invalid key" and "API count exceeded"
-// with HTTP 200, so the status code alone does not reveal them.
+// with HTTP 200, so the status code alone does not reveal them. Result rows
+// are "host,ip", which keeps a host such as error.example.com from matching.
 func isErrorBody(line string) bool {
+	if strings.Contains(line, ",") {
+		return false
+	}
 	line = strings.ToLower(line)
 	return strings.HasPrefix(line, "error") || strings.HasPrefix(line, "api count exceeded")
 }

@@ -65,9 +65,9 @@ func run(t *testing.T, body string) (subs []string, errs []error) {
 }
 
 func TestHackertargetParsesResults(t *testing.T) {
-	subs, errs := run(t, "www.example.com,1.2.3.4\napi.example.com,5.6.7.8\n")
+	subs, errs := run(t, "error.example.com,1.2.3.4\napi.example.com,5.6.7.8\n")
 	assert.Empty(t, errs)
-	assert.Equal(t, []string{"www.example.com", "api.example.com"}, subs)
+	assert.Equal(t, []string{"error.example.com", "api.example.com"}, subs)
 }
 
 // The API reports errors with HTTP 200 and a plain text body.
