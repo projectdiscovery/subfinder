@@ -34,8 +34,21 @@ func (r *Runner) enumerate(ctx context.Context, domain string) (<-chan subscrapi
 		ctx, cancel := context.WithTimeout(ctx, maxEnumTime)
 		defer cancel()
 
+		limiter := r.sharedRateLimiter
+		if limiter == nil && r.options.RecursiveZones > 0 {
+			// A direct call has no batch limiter. One limiter for every pass
+			// keeps per-period limits such as hackertarget=2/m from resetting.
+			own, err := r.passiveAgent.NewRateLimiter(ctx, r.options.RateLimit, r.rateLimit)
+			if err != nil {
+				results <- subscraping.Result{Type: subscraping.Error, Error: err}
+			} else {
+				defer func() { _ = own.Close() }()
+				limiter = own
+			}
+		}
+
 		hosts := make(map[string]struct{})
-		r.forward(ctx, r.passiveAgent, domain, maxEnumTime, results, func(host string) {
+		r.forward(ctx, r.passiveAgent, domain, maxEnumTime, limiter, results, func(host string) {
 			if strings.HasSuffix(host, "."+domain) {
 				hosts[host] = struct{}{}
 			}
@@ -51,15 +64,15 @@ func (r *Runner) enumerate(ctx context.Context, domain string) (<-chan subscrapi
 				return
 			}
 			gologger.Info().Msgf("Enumerating subdomains for sub-zone %s\n", zone)
-			r.forward(ctx, agent, zone, maxEnumTime, results, nil)
+			r.forward(ctx, agent, zone, maxEnumTime, limiter, results, nil)
 			addStatistics(stats, agent.GetStatistics())
 		}
 	}()
 	return results, stats
 }
 
-func (r *Runner) forward(ctx context.Context, agent *passive.Agent, domain string, maxEnumTime time.Duration, results chan<- subscraping.Result, onHost func(string)) {
-	for result := range agent.EnumerateSubdomainsWithCtx(ctx, domain, r.options.Proxy, r.options.RateLimit, r.options.Timeout, maxEnumTime, passive.WithCustomRateLimit(r.rateLimit), passive.WithMaxResults(r.options.MaxResults), passive.WithMaxResponseBodySize(int64(r.options.MaxResponseBodySize)), passive.WithRateLimiter(r.sharedRateLimiter)) {
+func (r *Runner) forward(ctx context.Context, agent *passive.Agent, domain string, maxEnumTime time.Duration, limiter subscraping.RequestLimiter, results chan<- subscraping.Result, onHost func(string)) {
+	for result := range agent.EnumerateSubdomainsWithCtx(ctx, domain, r.options.Proxy, r.options.RateLimit, r.options.Timeout, maxEnumTime, passive.WithCustomRateLimit(r.rateLimit), passive.WithMaxResults(r.options.MaxResults), passive.WithMaxResponseBodySize(int64(r.options.MaxResponseBodySize)), passive.WithRateLimiter(limiter)) {
 		if onHost != nil && result.Type == subscraping.Subdomain {
 			onHost(sourceSubdomain(result.Value))
 		}
@@ -73,10 +86,14 @@ func (r *Runner) forward(ctx context.Context, agent *passive.Agent, domain strin
 func busiestZones(domain string, hosts map[string]struct{}, limit int) []string {
 	counts := make(map[string]int)
 	for host := range hosts {
+		// The output drops invalid names, so they must not take a zone slot.
+		if !isValidSubdomain(host) {
+			continue
+		}
 		labels := strings.Split(strings.TrimSuffix(host, "."+domain), ".")
 		for i := 1; i < len(labels); i++ {
 			// Underscore labels such as _domainkey hold DNS records, not hosts.
-			if strings.HasPrefix(labels[i], "_") {
+			if slices.ContainsFunc(labels[i:], func(label string) bool { return strings.HasPrefix(label, "_") }) {
 				continue
 			}
 			counts[strings.Join(labels[i:], ".")+"."+domain]++

@@ -26,6 +26,8 @@ func TestBusiestZones(t *testing.T) {
 	add("prod.example.com", 12)
 	add("cfe.example.com", 11)
 	add("_domainkey.example.com", 40)
+	add("selector._domainkey.example.com", 40)
+	add("-bad.example.com", 40)
 	add("small.example.com", minZoneHosts-1)
 	hosts["www.example.com"] = struct{}{}
 
@@ -52,11 +54,13 @@ type zoneSource struct {
 	recursive bool
 	mu        sync.Mutex
 	queried   []string
+	limiters  []subscraping.RequestLimiter
 }
 
-func (s *zoneSource) Run(_ context.Context, domain string, _ *subscraping.Session) <-chan subscraping.Result {
+func (s *zoneSource) Run(_ context.Context, domain string, session *subscraping.Session) <-chan subscraping.Result {
 	s.mu.Lock()
 	s.queried = append(s.queried, domain)
+	s.limiters = append(s.limiters, session.RequestLimiter)
 	s.mu.Unlock()
 	results := make(chan subscraping.Result)
 	go func() {
@@ -111,6 +115,10 @@ func TestEnumerateRecursiveZones(t *testing.T) {
 				want = append(want, "dev.example.com")
 			}
 			require.Equal(t, want, recursive.queried)
+			if tt.deep {
+				require.NotNil(t, recursive.limiters[0])
+				require.Same(t, recursive.limiters[0], recursive.limiters[1], "every pass must share one request budget")
+			}
 		})
 	}
 }
