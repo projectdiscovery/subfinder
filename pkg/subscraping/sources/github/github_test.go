@@ -2,9 +2,11 @@ package github
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,4 +42,37 @@ func TestGithubExtractsWholeSubdomains(t *testing.T) {
 		got = append(got, result.Value)
 	}
 	require.ElementsMatch(t, []string{"api.example.com", "x.example.com", "www.example.com", "dotted.example.com", "foo.example.com"}, got)
+}
+
+// -max-results stops the source from requesting further result pages once the
+// limit is met. Every page here links to a next page, so without the check
+// the source walks all three.
+func TestGithubStopsPagingAtMaxResults(t *testing.T) {
+	var searchRequests atomic.Int32
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		header := http.Header{}
+		body := "a.example.com\n"
+		if req.URL.Host == "api.github.com" {
+			n := searchRequests.Add(1)
+			if n < 3 {
+				header.Set("Link", fmt.Sprintf(`<https://api.github.com/search/code?page=%d>; rel="next"`, n+1))
+			}
+			body = `{"total_count":3,"items":[{"name":"a","html_url":"https://github.com/o/r/blob/main/a.txt","text_matches":[]}]}`
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: header, Request: req}, nil
+	})
+	extractor, err := subscraping.NewSubdomainExtractor("example.com")
+	require.NoError(t, err)
+	session := &subscraping.Session{Client: &http.Client{Transport: transport}, RequestLimiter: immediateLimiter{}, Extractor: extractor, MaxResults: 1}
+
+	source := &Source{}
+	source.AddApiKeys([]string{"token"})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ctx = context.WithValue(ctx, subscraping.CtxSourceArg, source.Name())
+
+	for result := range source.Run(ctx, "example.com", session) {
+		require.Equal(t, subscraping.Subdomain, result.Type, "%v", result.Error)
+	}
+	require.Equal(t, int32(1), searchRequests.Load(), "pages requested after the limit was met")
 }

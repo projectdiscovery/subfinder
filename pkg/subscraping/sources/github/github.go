@@ -88,6 +88,12 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 	return results
 }
 
+// limitReached reports whether the per-source result limit (-max-results, 0 =
+// no limit) has been met, so no further page or file needs to be fetched.
+func limitReached(session *subscraping.Session, run *runState) bool {
+	return session.MaxResults > 0 && int(run.results.Load()) >= session.MaxResults
+}
+
 // retries counts the rate-limit retries already spent on this URL. A new URL
 // starts over at zero, so a page that succeeds does not eat into the budget of
 // the pages after it.
@@ -96,6 +102,9 @@ func (s *Source) enumerate(ctx context.Context, searchURL string, tokens *Tokens
 	case <-ctx.Done():
 		return
 	default:
+	}
+	if limitReached(session, run) {
+		return
 	}
 
 	token := tokens.Get()
@@ -168,6 +177,9 @@ func (s *Source) enumerate(ctx context.Context, searchURL string, tokens *Tokens
 			return
 		default:
 		}
+		if limitReached(session, run) {
+			return
+		}
 		if link.Rel == "next" {
 			nextURL, err := url.QueryUnescape(link.URL)
 			if err != nil {
@@ -199,6 +211,9 @@ func (s *Source) processItems(ctx context.Context, items []item, name string, se
 			case <-ctx.Done():
 				return
 			default:
+			}
+			if limitReached(session, run) {
+				return
 			}
 
 			run.requests.Add(1)

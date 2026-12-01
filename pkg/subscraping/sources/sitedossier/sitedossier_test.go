@@ -1,0 +1,52 @@
+package sitedossier
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping"
+	"github.com/stretchr/testify/require"
+)
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type immediateLimiter struct{}
+
+func (immediateLimiter) Wait(ctx context.Context, _ string) error { return ctx.Err() }
+
+// -max-results stops the source after the result that reaches the limit and
+// before it follows the next-page link.
+func TestSitedossierStopsAtMaxResults(t *testing.T) {
+	var requests atomic.Int32
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		n := requests.Add(1)
+		body := "a.example.com b.example.com c.example.com"
+		if n < 3 {
+			body += ` <a href="/parentdomain/example.com/next"><b>`
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: req}, nil
+	})
+	extractor, err := subscraping.NewSubdomainExtractor("example.com")
+	require.NoError(t, err)
+	session := &subscraping.Session{Client: &http.Client{Transport: transport}, RequestLimiter: immediateLimiter{}, Extractor: extractor, MaxResults: 2}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ctx = context.WithValue(ctx, subscraping.CtxSourceArg, "sitedossier")
+
+	source := &Source{}
+	var got []string
+	for result := range source.Run(ctx, "example.com", session) {
+		require.Equal(t, subscraping.Subdomain, result.Type, "%v", result.Error)
+		got = append(got, result.Value)
+	}
+	require.Len(t, got, 2)
+	require.Equal(t, int32(1), requests.Load(), "pages requested after the limit was met")
+}

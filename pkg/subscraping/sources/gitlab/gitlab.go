@@ -74,11 +74,20 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 	return results
 }
 
+// limitReached reports whether the per-source result limit (-max-results, 0 =
+// no limit) has been met, so no further page or file needs to be fetched.
+func limitReached(session *subscraping.Session, run *runState) bool {
+	return session.MaxResults > 0 && int(run.results.Load()) >= session.MaxResults
+}
+
 func (s *Source) enumerate(ctx context.Context, searchURL string, domainRegexp *regexp.Regexp, keys *subscraping.KeyRing[string], session *subscraping.Session, results chan subscraping.Result, run *runState) {
 	select {
 	case <-ctx.Done():
 		return
 	default:
+	}
+	if limitReached(session, run) {
+		return
 	}
 
 	resp, err := keys.Do(session, func(key string) (*http.Response, error) {
@@ -108,6 +117,9 @@ func (s *Source) enumerate(ctx context.Context, searchURL string, domainRegexp *
 	for _, it := range items {
 		go func(item item) {
 			defer wg.Done()
+			if limitReached(session, run) {
+				return
+			}
 			// The original item.Path causes 404 error because the Gitlab API is expecting the url encoded path
 			fileUrl := fmt.Sprintf("https://gitlab.com/api/v4/projects/%d/repository/files/%s/raw?ref=%s", item.ProjectId, url.QueryEscape(item.Path), item.Ref)
 			resp, err := keys.Do(session, func(key string) (*http.Response, error) {
@@ -149,6 +161,14 @@ func (s *Source) enumerate(ctx context.Context, searchURL string, domainRegexp *
 		default:
 		}
 		if link.Rel == "next" {
+			if session.MaxResults > 0 {
+				// The file fetches for this page may still be running; wait so
+				// the count includes what they found.
+				wg.Wait()
+				if limitReached(session, run) {
+					return
+				}
+			}
 			nextURL, err := url.QueryUnescape(link.URL)
 			if err != nil {
 				results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
