@@ -185,19 +185,36 @@ func httpRequestWrapper(client *http.Client, request *http.Request, maxResponseB
 		requestURL, _ := url.QueryUnescape(request.URL.String())
 
 		gologger.Debug().MsgFunc(func() string {
-			buffer := new(bytes.Buffer)
-			_, _ = buffer.ReadFrom(response.Body)
+			if response.Body == nil {
+				return fmt.Sprintf("Response for failed request against %s:\n", requestURL)
+			}
+			body, readErr := io.ReadAll(response.Body)
+			var restored io.Reader = bytes.NewReader(body)
+			if readErr != nil {
+				restored = io.MultiReader(restored, errReader{err: readErr})
+			}
 			// Sources read the failure reason from this body, so hand it back
 			// while keeping the original Close, which releases the connection.
 			response.Body = struct {
 				io.Reader
 				io.Closer
-			}{bytes.NewReader(buffer.Bytes()), response.Body}
-			return fmt.Sprintf("Response for failed request against %s:\n%s", requestURL, buffer.String())
+			}{
+				Reader: restored,
+				Closer: response.Body,
+			}
+			return fmt.Sprintf("Response for failed request against %s:\n%s", requestURL, body)
 		})
 		return response, &StatusCodeError{StatusCode: response.StatusCode, URL: requestURL}
 	}
 	return response, nil
+}
+
+type errReader struct {
+	err error
+}
+
+func (e errReader) Read([]byte) (int, error) {
+	return 0, e.err
 }
 
 // StatusCodeError is returned for a source response whose status is not 200 OK.
