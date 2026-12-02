@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -228,6 +229,9 @@ func (s *Source) AddApiKeys(keys []string) {
 			apiKeys = append(apiKeys, apiKey{pat: key, orgID: ""})
 		}
 	}
+	// A key without a token cannot authenticate. Dropping it here keeps the
+	// source's skip decision from depending on which key the ring starts at.
+	apiKeys = slices.DeleteFunc(apiKeys, func(k apiKey) bool { return k.pat == "" })
 	s.mu.Lock()
 	s.apiKeys = apiKeys
 	s.mu.Unlock()

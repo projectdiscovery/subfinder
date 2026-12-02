@@ -117,7 +117,13 @@ func (s *Source) NeedsKey() bool {
 func (s *Source) AddApiKeys(keys []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.apiKeys = slices.Clone(keys)
+	// Keys are "<token>:<api key>". A key of any other shape cannot
+	// authenticate, and leaving it in made the skip decision depend on which
+	// key the ring started at.
+	s.apiKeys = slices.DeleteFunc(slices.Clone(keys), func(key string) bool {
+		token, apiKey, ok := strings.Cut(key, ":")
+		return !ok || token == "" || apiKey == "" || strings.Contains(apiKey, ":")
+	})
 }
 
 // Statistics returns a snapshot of the most recently completed run.

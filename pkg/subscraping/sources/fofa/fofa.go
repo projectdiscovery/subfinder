@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -137,6 +138,9 @@ func (s *Source) AddApiKeys(keys []string) {
 	apiKeys := subscraping.CreateApiKeys(keys, func(k, v string) apiKey {
 		return apiKey{k, v}
 	})
+	// A key with an empty part cannot authenticate. Dropping it here keeps the
+	// source's skip decision from depending on which key the ring starts at.
+	apiKeys = slices.DeleteFunc(apiKeys, func(k apiKey) bool { return k.username == "" || k.secret == "" })
 	s.mu.Lock()
 	s.apiKeys = apiKeys
 	s.mu.Unlock()
