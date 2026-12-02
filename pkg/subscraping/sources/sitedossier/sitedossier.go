@@ -79,6 +79,10 @@ func (s *Source) enumerate(ctx context.Context, session *subscraping.Session, ba
 		case results <- subscraping.Result{Source: "sitedossier", Type: subscraping.Subdomain, Value: subdomain}:
 			stats.Results++
 		}
+		// Honor an optional per-source result limit (0 = no limit).
+		if session.MaxResults > 0 && stats.Results >= session.MaxResults {
+			return
+		}
 	}
 
 	match := reNext.FindStringSubmatch(src)
