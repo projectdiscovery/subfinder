@@ -56,7 +56,6 @@ import (
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/scanmalware"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/securitytrails"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/shodan"
-	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/shodanct"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/sitedossier"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/subdomaincenter"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/thc"
@@ -452,7 +451,6 @@ func concurrencySources() []subscraping.Source {
 		&scanmalware.Source{},
 		&securitytrails.Source{},
 		&shodan.Source{},
-		&shodanct.Source{},
 		&sitedossier.Source{},
 		&subdomaincenter.Source{},
 		&thc.Source{},
