@@ -1,6 +1,7 @@
 package hackertarget
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"math"
@@ -84,4 +85,11 @@ func TestHackertargetReportsErrorBody(t *testing.T) {
 			assert.Equal(t, strings.TrimSpace(body), errs[0].Error())
 		})
 	}
+}
+
+func TestHackertargetReportsReadError(t *testing.T) {
+	subs, errs := run(t, "a.example.com,1.2.3.4\n"+strings.Repeat("x", 70*1024)+"\nb.example.com,5.6.7.8\n")
+	assert.Equal(t, []string{"a.example.com"}, subs)
+	require.Len(t, errs, 1)
+	assert.ErrorIs(t, errs[0], bufio.ErrTooLong)
 }

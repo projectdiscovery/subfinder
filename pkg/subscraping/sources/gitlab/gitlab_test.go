@@ -54,3 +54,38 @@ func TestGitlabStopsPagingAtMaxResults(t *testing.T) {
 	}
 	require.Equal(t, int32(1), searchRequests.Load(), "pages requested after the limit was met")
 }
+
+// slowCancelledLimiter delays a request on a cancelled run, so its worker
+// reports the error after the page loop has seen the cancellation.
+type slowCancelledLimiter struct{}
+
+func (slowCancelledLimiter) Wait(ctx context.Context, _ string) error {
+	if ctx.Err() != nil {
+		time.Sleep(50 * time.Millisecond)
+	}
+	return ctx.Err()
+}
+
+// A run cancelled while file fetches are in flight must wait for them before
+// the results channel is closed, or their sends panic.
+func TestGitlabCancelledRunWaitsForFileFetches(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		cancel()
+		header := http.Header{}
+		header.Set("Link", `<https://gitlab.com/api/v4/search?page=2>; rel="next"`)
+		body := `[{"data":"x","project_id":1,"path":"a.txt","ref":"main"}]`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: header, Request: req}, nil
+	})
+	extractor, err := subscraping.NewSubdomainExtractor("example.com")
+	require.NoError(t, err)
+	session := &subscraping.Session{Client: &http.Client{Transport: transport}, RequestLimiter: slowCancelledLimiter{}, Extractor: extractor}
+
+	source := &Source{}
+	source.AddApiKeys([]string{"token"})
+	ctx = context.WithValue(ctx, subscraping.CtxSourceArg, source.Name())
+	for range source.Run(ctx, "example.com", session) {
+	}
+	time.Sleep(100 * time.Millisecond)
+}

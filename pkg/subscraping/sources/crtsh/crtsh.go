@@ -109,11 +109,6 @@ func (s *Source) getSubdomainsFromSQL(ctx context.Context, domain string, sessio
 		return 0
 	}
 	defer rows.Close() //nolint:errcheck
-	if err := rows.Err(); err != nil {
-		results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
-		stats.Errors++
-		return 0
-	}
 
 	var count int
 	var data string
@@ -143,6 +138,10 @@ func (s *Source) getSubdomainsFromSQL(ctx context.Context, domain string, sessio
 				}
 			}
 		}
+	}
+	if err := rows.Err(); err != nil {
+		results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
+		stats.Errors++
 	}
 	return count
 }

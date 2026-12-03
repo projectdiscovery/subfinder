@@ -200,6 +200,8 @@ func (s *Source) processItems(ctx context.Context, items []item, name string, se
 	for _, responseItem := range items {
 		select {
 		case <-ctx.Done():
+			// Started workers send on results, which Run closes when this returns.
+			wg.Wait()
 			return ctx.Err()
 		default:
 		}
@@ -248,6 +250,10 @@ func (s *Source) processItems(ctx context.Context, items []item, name string, se
 							run.results.Add(1)
 						}
 					}
+				}
+				if err := scanner.Err(); err != nil {
+					results <- subscraping.Result{Source: name, Type: subscraping.Error, Error: err}
+					run.errors.Add(1)
 				}
 				session.DiscardHTTPResponse(resp)
 			}
