@@ -177,6 +177,10 @@ func (s *Source) getSubdomains(ctx context.Context, searchURL, domain string, se
 					}
 				}
 			}
+			if err := scanner.Err(); err != nil {
+				results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
+				stats.Errors++
+			}
 			session.DiscardHTTPResponse(resp)
 			return true
 		}

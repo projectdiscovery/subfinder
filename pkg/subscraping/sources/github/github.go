@@ -249,6 +249,10 @@ func (s *Source) processItems(ctx context.Context, items []item, name string, se
 						}
 					}
 				}
+				if err := scanner.Err(); err != nil {
+					results <- subscraping.Result{Source: name, Type: subscraping.Error, Error: err}
+					run.errors.Add(1)
+				}
 				session.DiscardHTTPResponse(resp)
 			}
 

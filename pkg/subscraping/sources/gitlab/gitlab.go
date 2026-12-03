@@ -148,6 +148,10 @@ func (s *Source) enumerate(ctx context.Context, searchURL string, domainRegexp *
 						run.results.Add(1)
 					}
 				}
+				if err := scanner.Err(); err != nil {
+					results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
+					run.errors.Add(1)
+				}
 				session.DiscardHTTPResponse(resp)
 			}
 		}(it)
