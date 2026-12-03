@@ -113,6 +113,9 @@ func (s *Source) enumerate(ctx context.Context, searchURL string, domainRegexp *
 
 	var wg sync.WaitGroup
 	wg.Add(len(items))
+	// Workers send on results, which Run closes when this returns, so every
+	// return path must wait for them.
+	defer wg.Wait()
 
 	for _, it := range items {
 		go func(item item) {
@@ -183,8 +186,6 @@ func (s *Source) enumerate(ctx context.Context, searchURL string, domainRegexp *
 			s.enumerate(ctx, nextURL, domainRegexp, keys, session, results, run)
 		}
 	}
-
-	wg.Wait()
 }
 
 func domainRegexp(domain string) *regexp.Regexp {

@@ -200,6 +200,8 @@ func (s *Source) processItems(ctx context.Context, items []item, name string, se
 	for _, responseItem := range items {
 		select {
 		case <-ctx.Done():
+			// Started workers send on results, which Run closes when this returns.
+			wg.Wait()
 			return ctx.Err()
 		default:
 		}
