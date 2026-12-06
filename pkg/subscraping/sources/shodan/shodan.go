@@ -75,10 +75,11 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 				return
 			}
 
-			defer session.DiscardHTTPResponse(resp)
-
 			var response dnsdbLookupResponse
 			err = jsoniter.NewDecoder(resp.Body).Decode(&response)
+			// Release this page's connection now. A defer here would keep every
+			// page's response open until the last page was read.
+			session.DiscardHTTPResponse(resp)
 			if err != nil {
 				results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
 				stats.Errors++
@@ -98,6 +99,11 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 				case <-ctx.Done():
 					return
 				default:
+				}
+				// An empty label is the apex itself and "*" its wildcard record;
+				// neither is a subdomain.
+				if data == "" || data == "*" {
+					continue
 				}
 				value := fmt.Sprintf("%s.%s", data, response.Domain)
 				results <- subscraping.Result{
