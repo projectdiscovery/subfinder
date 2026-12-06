@@ -43,9 +43,13 @@ func newTestSession(t *testing.T, server *httptest.Server, maxResults int) *subs
 	})
 	require.NoError(t, err)
 
+	extractor, err := subscraping.NewSubdomainExtractor("example.com")
+	require.NoError(t, err)
+
 	return &subscraping.Session{
 		Client:           &http.Client{Transport: &rewriteTransport{target: target}, Timeout: 5 * time.Second},
 		MultiRateLimiter: mrl,
+		Extractor:        extractor,
 		MaxResults:       maxResults,
 	}
 }
@@ -72,28 +76,78 @@ func TestCertspotterSource_Metadata(t *testing.T) {
 	assert.Equal(t, "certspotter", source.Name())
 	assert.True(t, source.IsDefault())
 	assert.True(t, source.HasRecursiveSupport())
-	assert.True(t, source.NeedsKey())
+	assert.False(t, source.NeedsKey())
+	assert.Equal(t, subscraping.OptionalKey, source.KeyRequirement())
 }
 
-func TestCertspotterSource_NoApiKey(t *testing.T) {
+// Without a key the source still queries the API, anonymously.
+func TestCertspotterSource_NoApiKeyQueriesAnonymously(t *testing.T) {
+	var hits int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&hits, 1)
+		assert.Empty(t, r.Header.Get("Authorization"), "no Authorization header without a key")
+		assert.Equal(t, "example.com", r.URL.Query().Get("domain"))
+		assert.Equal(t, "true", r.URL.Query().Get("include_subdomains"))
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			assert.Empty(t, r.URL.Query().Get("after"))
+			_, _ = fmt.Fprint(w, `[{"id":"7","dns_names":["*.example.com","example.com","www.example.com","other.org"]}]`)
+			return
+		}
+		assert.Equal(t, "7", r.URL.Query().Get("after"))
+		_, _ = fmt.Fprint(w, `[]`)
+	}))
+	defer server.Close()
+
 	source := &Source{}
+	subs, errs := runSource(t, source, newTestSession(t, server, 0), "example.com")
 
-	ctx := context.Background()
-	mrl, _ := ratelimit.NewMultiLimiter(ctx, &ratelimit.Options{
-		Key:         "certspotter",
-		IsUnlimited: false,
-		MaxCount:    math.MaxInt32,
-		Duration:    time.Millisecond,
-	})
-	session := &subscraping.Session{Client: http.DefaultClient, MultiRateLimiter: mrl}
-	ctxWithValue := context.WithValue(ctx, subscraping.CtxSourceArg, "certspotter")
+	assert.Empty(t, errs)
+	// The wildcard is kept for the runner, which strips "*."; other.org and the
+	// bare apex are not subdomains of example.com.
+	assert.ElementsMatch(t, []string{"*.example.com", "www.example.com"}, subs)
+	assert.False(t, source.Statistics().Skipped)
+	assert.Equal(t, 2, source.Statistics().Requests)
+}
 
-	var count int
-	for range source.Run(ctxWithValue, "example.com", session) {
-		count++
-	}
-	assert.Equal(t, 0, count, "expected no results without an api key")
-	assert.True(t, source.Statistics().Skipped)
+func TestCertspotterSource_SendsBearerKey(t *testing.T) {
+	var gotAuth atomic.Value
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth.Store(r.Header.Get("Authorization"))
+		_, _ = fmt.Fprint(w, `[]`)
+	}))
+	defer server.Close()
+
+	source := &Source{}
+	source.AddApiKeys([]string{"test-key"})
+	_, errs := runSource(t, source, newTestSession(t, server, 0), "example.com")
+
+	assert.Empty(t, errs)
+	assert.Equal(t, "Bearer test-key", gotAuth.Load())
+}
+
+// The anonymous quota is small. Hitting it must stop paging with a clear error
+// while keeping the subdomains already found.
+func TestCertspotterSource_AnonymousRateLimitKeepsResults(t *testing.T) {
+	var hits int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&hits, 1) == 1 {
+			_, _ = fmt.Fprint(w, `[{"id":"1","dns_names":["sub1.example.com"]}]`)
+			return
+		}
+		http.Error(w, `{"code":"rate_limited"}`, http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+
+	source := &Source{}
+	subs, errs := runSource(t, source, newTestSession(t, server, 0), "example.com")
+
+	assert.Equal(t, []string{"sub1.example.com"}, subs)
+	require.Len(t, errs, 1)
+	assert.Contains(t, errs[0].Error(), "anonymous rate limit")
+	assert.Contains(t, errs[0].Error(), "429")
+	assert.Equal(t, int32(2), atomic.LoadInt32(&hits))
+	assert.Equal(t, 1, source.Statistics().Errors)
 }
 
 // With no per-source limit the source walks the "after" cursor to the end and

@@ -3,8 +3,10 @@ package certspotter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"sync"
 	"time"
@@ -43,71 +45,36 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			close(results)
 		}(time.Now())
 
+		// The key is optional: without one the API answers a small anonymous
+		// quota per IP; an empty ring sends the request with no Authorization.
 		keys := subscraping.NewKeyRing(apiKeys)
-		if keys.Empty() {
-			stats.Skipped = true
-			return
-		}
 
 		// Honor an optional per-source result limit (0 = no limit) so a single
 		// domain can't drain an API quota by paginating to the end.
 		maxResults := session.MaxResults
 
-		cookies := ""
-
-		resp, err := keys.Do(session, func(key string) (*http.Response, error) {
-			stats.Requests++
-			return session.Get(ctx, fmt.Sprintf("https://api.certspotter.com/v1/issuances?domain=%s&include_subdomains=true&expand=dns_names", domain), cookies, map[string]string{"Authorization": "Bearer " + key})
-		})
-		if err != nil {
-			results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
-			stats.Errors++
-			session.DiscardHTTPResponse(resp)
-			return
-		}
-
-		var response []certspotterObject
-		err = jsoniter.NewDecoder(resp.Body).Decode(&response)
-		if err != nil {
-			results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
-			stats.Errors++
-			session.DiscardHTTPResponse(resp)
-			return
-		}
-		session.DiscardHTTPResponse(resp)
-
-		for _, cert := range response {
-			for _, subdomain := range cert.DNSNames {
-				select {
-				case <-ctx.Done():
-					return
-				case results <- subscraping.Result{Source: s.Name(), Type: subscraping.Subdomain, Value: subdomain}:
-					stats.Results++
-				}
-				if maxResults > 0 && stats.Results >= maxResults {
-					return
-				}
-			}
-		}
-
-		if len(response) == 0 {
-			return
-		}
-
-		id := response[len(response)-1].ID
+		baseURL := fmt.Sprintf("https://api.certspotter.com/v1/issuances?domain=%s&include_subdomains=true&expand=dns_names", domain)
+		after := ""
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			default:
 			}
-			reqURL := fmt.Sprintf("https://api.certspotter.com/v1/issuances?domain=%s&include_subdomains=true&expand=dns_names&after=%s", domain, id)
+
+			reqURL := baseURL
+			if after != "" {
+				reqURL += "&after=" + url.QueryEscape(after)
+			}
 
 			resp, err := keys.Do(session, func(key string) (*http.Response, error) {
 				stats.Requests++
-				return session.Get(ctx, reqURL, cookies, map[string]string{"Authorization": "Bearer " + key})
+				return session.Get(ctx, reqURL, "", authHeader(key))
 			})
 			if err != nil {
+				if keys.Empty() && isRateLimited(err) {
+					err = fmt.Errorf("certspotter anonymous rate limit reached, add an API key for more requests: %w", err)
+				}
 				results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
 				stats.Errors++
 				session.DiscardHTTPResponse(resp)
@@ -116,37 +83,52 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 
 			var response []certspotterObject
 			err = jsoniter.NewDecoder(resp.Body).Decode(&response)
+			session.DiscardHTTPResponse(resp)
 			if err != nil {
 				results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
 				stats.Errors++
-				session.DiscardHTTPResponse(resp)
 				return
 			}
-			session.DiscardHTTPResponse(resp)
 
 			if len(response) == 0 {
-				break
+				return
 			}
 
+			// Certificates can carry SANs of other domains, so keep only names
+			// under the queried domain.
 			for _, cert := range response {
-				for _, subdomain := range cert.DNSNames {
-					select {
-					case <-ctx.Done():
-						return
-					case results <- subscraping.Result{Source: s.Name(), Type: subscraping.Subdomain, Value: subdomain}:
-						stats.Results++
-					}
-					if maxResults > 0 && stats.Results >= maxResults {
-						return
+				for _, name := range cert.DNSNames {
+					for _, subdomain := range session.Extractor.Extract(name) {
+						select {
+						case <-ctx.Done():
+							return
+						case results <- subscraping.Result{Source: s.Name(), Type: subscraping.Subdomain, Value: subdomain}:
+							stats.Results++
+						}
+						if maxResults > 0 && stats.Results >= maxResults {
+							return
+						}
 					}
 				}
 			}
 
-			id = response[len(response)-1].ID
+			after = response[len(response)-1].ID
 		}
 	}()
 
 	return results
+}
+
+func authHeader(key string) map[string]string {
+	if key == "" {
+		return nil
+	}
+	return map[string]string{"Authorization": "Bearer " + key}
+}
+
+func isRateLimited(err error) bool {
+	var statusErr *subscraping.StatusCodeError
+	return errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusTooManyRequests
 }
 
 // Name returns the name of the source
@@ -163,7 +145,7 @@ func (s *Source) HasRecursiveSupport() bool {
 }
 
 func (s *Source) KeyRequirement() subscraping.KeyRequirement {
-	return subscraping.RequiredKey
+	return subscraping.OptionalKey
 }
 
 func (s *Source) NeedsKey() bool {
