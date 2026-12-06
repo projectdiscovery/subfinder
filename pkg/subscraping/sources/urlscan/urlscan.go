@@ -86,13 +86,13 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 // domain (third-party resources, redirects, phishing kits), so most of its hits
 // are scans of other sites. The apexDomain fields match scans of the domain and
 // all of its subdomains. They only work for a registrable domain, so a sub-zone
-// (a recursive run) uses a leading wildcard instead, which urlscan allows for
-// account holders; this source always sends a key.
+// (a recursive run) uses the domain fields, which already match its child hosts.
+// A leading wildcard is not valid on these fields.
 func searchQuery(domain string) string {
 	if isApex(domain) {
 		return fmt.Sprintf("page.apexDomain:%s OR task.apexDomain:%s", domain, domain)
 	}
-	return fmt.Sprintf("page.domain:*.%s OR task.domain:*.%s", domain, domain)
+	return fmt.Sprintf("page.domain:%s OR task.domain:%s", domain, domain)
 }
 
 // isApex reports whether domain is a registrable domain (eTLD+1). Anything the

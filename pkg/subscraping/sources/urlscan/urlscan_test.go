@@ -73,8 +73,8 @@ func TestSearchQuery(t *testing.T) {
 	cases := map[string]string{
 		"example.com":        "page.apexDomain:example.com OR task.apexDomain:example.com",
 		"example.co.uk":      "page.apexDomain:example.co.uk OR task.apexDomain:example.co.uk",
-		"dev.example.com":    "page.domain:*.dev.example.com OR task.domain:*.dev.example.com",
-		"shop.example.co.uk": "page.domain:*.shop.example.co.uk OR task.domain:*.shop.example.co.uk",
+		"dev.example.com":    "page.domain:dev.example.com OR task.domain:dev.example.com",
+		"shop.example.co.uk": "page.domain:shop.example.co.uk OR task.domain:shop.example.co.uk",
 	}
 	for domain, want := range cases {
 		assert.Equal(t, want, searchQuery(domain), domain)
@@ -135,10 +135,10 @@ func TestUrlscanSource_FollowsSearchAfter(t *testing.T) {
 	assert.Equal(t, []string{"", "1733400000000,abc"}, cursors)
 }
 
-func TestUrlscanSource_SubZoneUsesWildcard(t *testing.T) {
+func TestUrlscanSource_SubZoneUsesDomainFields(t *testing.T) {
 	const domain = "dev.example.com"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "page.domain:*.dev.example.com OR task.domain:*.dev.example.com", r.URL.Query().Get("q"))
+		assert.Equal(t, "page.domain:dev.example.com OR task.domain:dev.example.com", r.URL.Query().Get("q"))
 		_, _ = fmt.Fprint(w, `{"results":[{"task":{"domain":"api.dev.example.com"}}],"has_more":false}`)
 	}))
 	t.Cleanup(server.Close)
