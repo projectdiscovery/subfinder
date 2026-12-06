@@ -4,6 +4,7 @@ Subfinder leverages multiple open APIs, it is developed for individuals to help 
 
 - Bufferover:  https://tls.bufferover.run
 - CommonCrawl: https://commoncrawl.org/terms-of-use/full
+- certkit: https://www.certkit.io/terms
 - certspotter: https://sslmate.com/terms
 - crt.name: https://crt.name/
 - dnsdumpster: https://hackertarget.com/terms

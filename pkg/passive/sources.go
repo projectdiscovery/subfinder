@@ -18,6 +18,7 @@ import (
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/builtwith"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/c99"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/censys"
+	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/certkit"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/certspotter"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/chaos"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/chinaz"
@@ -65,7 +66,7 @@ import (
 
 var AllSources = newSources()
 
-func newSources() [49]subscraping.Source {
+func newSources() [50]subscraping.Source {
 	return [...]subscraping.Source{
 		&alienvault.Source{},
 		&anubis.Source{},
@@ -74,6 +75,7 @@ func newSources() [49]subscraping.Source {
 		&builtwith.Source{},
 		&c99.Source{},
 		&censys.Source{},
+		&certkit.Source{},
 		&certspotter.Source{},
 		&chaos.Source{},
 		&chinaz.Source{},

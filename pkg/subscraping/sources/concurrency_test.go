@@ -22,6 +22,7 @@ import (
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/builtwith"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/c99"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/censys"
+	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/certkit"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/certspotter"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/chaos"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/chinaz"
@@ -155,6 +156,7 @@ func TestSourceConcurrentResults(t *testing.T) {
 		{&anubis.Source{}, `["one.example.com","two.example.com","three.example.com"]`, 1, false},
 		{&bufferover.Source{}, `{"Results":["one.example.com","two.example.com","three.example.com"]}`, 1, false},
 		{&censys.Source{}, `{"result":{"hits":[{"certificate_v1":{"resource":{"names":["one.example.com","two.example.com","three.example.com"]}}}]}}`, 1, true},
+		{&certkit.Source{}, `{"totalCount":3,"results":[{"dnsNames":["one.example.com","two.example.com","three.example.com"]}]}`, 1, true},
 		{&crtname.Source{}, "one.example.com\ntwo.example.com\nthree.example.com\n", 1, true},
 		{&driftnet.Source{}, `{"summary":{"values":{"one.example.com":1,"two.example.com":1,"three.example.com":1}}}`, 4, false},
 		{&merklemap.Source{}, `{"count":3,"results":[{"hostname":"one.example.com"},{"hostname":"two.example.com"},{"hostname":"three.example.com"}]}`, 1, true},
@@ -417,6 +419,7 @@ func concurrencySources() []subscraping.Source {
 		&builtwith.Source{},
 		&c99.Source{},
 		&censys.Source{},
+		&certkit.Source{},
 		&certspotter.Source{},
 		&chaos.Source{},
 		&chinaz.Source{},
