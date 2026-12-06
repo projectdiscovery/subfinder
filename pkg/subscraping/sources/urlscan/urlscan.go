@@ -12,6 +12,7 @@ import (
 	"time"
 
 	jsoniter "github.com/json-iterator/go"
+	"github.com/weppos/publicsuffix-go/publicsuffix"
 
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping"
 )
@@ -79,6 +80,31 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 	return results
 }
 
+// searchQuery returns the search for scans of hosts under domain.
+//
+// The plain `domain:` field matches every scan that merely contacted the
+// domain (third-party resources, redirects, phishing kits), so most of its hits
+// are scans of other sites. The apexDomain fields match scans of the domain and
+// all of its subdomains. They only work for a registrable domain, so a sub-zone
+// (a recursive run) uses a leading wildcard instead, which urlscan allows for
+// account holders; this source always sends a key.
+func searchQuery(domain string) string {
+	if isApex(domain) {
+		return fmt.Sprintf("page.apexDomain:%s OR task.apexDomain:%s", domain, domain)
+	}
+	return fmt.Sprintf("page.domain:*.%s OR task.domain:*.%s", domain, domain)
+}
+
+// isApex reports whether domain is a registrable domain (eTLD+1). Anything the
+// public suffix list can't place is treated as an apex.
+func isApex(domain string) bool {
+	apex, err := publicsuffix.DomainFromListWithOptions(publicsuffix.DefaultList, domain, &publicsuffix.FindOptions{
+		IgnorePrivate: true,
+		DefaultRule:   publicsuffix.DefaultRule,
+	})
+	return err != nil || strings.EqualFold(apex, domain)
+}
+
 // enumerate performs the actual enumeration with pagination
 func (s *Source) enumerate(ctx context.Context, domain string, keys *subscraping.KeyRing[string], session *subscraping.Session, results chan subscraping.Result, stats *subscraping.Statistics) {
 	var searchAfter string
@@ -100,7 +126,7 @@ func (s *Source) enumerate(ctx context.Context, domain string, keys *subscraping
 		}
 
 		// Build search URL
-		searchURL := fmt.Sprintf("%s?q=domain:%s&size=%d", baseURL, url.QueryEscape(domain), maxPerPage)
+		searchURL := fmt.Sprintf("%s?q=%s&size=%d", baseURL, url.QueryEscape(searchQuery(domain)), maxPerPage)
 		if searchAfter != "" {
 			searchURL += "&search_after=" + url.QueryEscape(searchAfter)
 		}
