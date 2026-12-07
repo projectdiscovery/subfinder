@@ -34,6 +34,7 @@ func TestSourcesWithoutKeys(t *testing.T) {
 		"leakix",          // now requires API key (returns 401)
 		"reconeer",        // now requires API key (returns 401)
 		"sitedossier",     // flaky - returns no results in CI
+		"certspotter",     // anonymous API quota (10 requests per IP) is exhausted by this test
 		"subdomaincenter", // anonymous API returns 503 "server busy" from shared CI addresses
 	}
 
