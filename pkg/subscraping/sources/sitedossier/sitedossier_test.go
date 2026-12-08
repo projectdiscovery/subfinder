@@ -50,3 +50,26 @@ func TestSitedossierStopsAtMaxResults(t *testing.T) {
 	require.Len(t, got, 2)
 	require.Equal(t, int32(1), requests.Load(), "pages requested after the limit was met")
 }
+
+// A page that links to itself (or back to an earlier page) must end the walk.
+// Following the link unconditionally recursed until the context expired.
+func TestSitedossierStopsOnRepeatedNextLink(t *testing.T) {
+	var requests atomic.Int32
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requests.Add(1)
+		body := `a.example.com <a href="/parentdomain/example.com/next"><b>`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: req}, nil
+	})
+	extractor, err := subscraping.NewSubdomainExtractor("example.com")
+	require.NoError(t, err)
+	session := &subscraping.Session{Client: &http.Client{Transport: transport}, RequestLimiter: immediateLimiter{}, Extractor: extractor}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	ctx = context.WithValue(ctx, subscraping.CtxSourceArg, "sitedossier")
+
+	source := &Source{}
+	for range source.Run(ctx, "example.com", session) {
+	}
+	require.LessOrEqual(t, requests.Load(), int32(3), "a repeated next link was followed again")
+}

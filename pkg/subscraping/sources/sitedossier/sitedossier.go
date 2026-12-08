@@ -39,13 +39,19 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			close(results)
 		}(time.Now())
 
-		s.enumerate(ctx, session, fmt.Sprintf("http://www.sitedossier.com/parentdomain/%s", domain), results, &stats)
+		s.enumerate(ctx, session, fmt.Sprintf("http://www.sitedossier.com/parentdomain/%s", domain), results, &stats, map[string]struct{}{})
 	}()
 
 	return results
 }
 
-func (s *Source) enumerate(ctx context.Context, session *subscraping.Session, baseURL string, results chan subscraping.Result, stats *subscraping.Statistics) {
+func (s *Source) enumerate(ctx context.Context, session *subscraping.Session, baseURL string, results chan subscraping.Result, stats *subscraping.Statistics, visited map[string]struct{}) {
+	// A page that links back to one already read would loop until the context ends.
+	if _, ok := visited[baseURL]; ok {
+		return
+	}
+	visited[baseURL] = struct{}{}
+
 	select {
 	case <-ctx.Done():
 		return
@@ -87,7 +93,7 @@ func (s *Source) enumerate(ctx context.Context, session *subscraping.Session, ba
 
 	match := reNext.FindStringSubmatch(src)
 	if len(match) > 0 {
-		s.enumerate(ctx, session, fmt.Sprintf("http://www.sitedossier.com%s", match[1]), results, stats)
+		s.enumerate(ctx, session, fmt.Sprintf("http://www.sitedossier.com%s", match[1]), results, stats, visited)
 	}
 }
 
