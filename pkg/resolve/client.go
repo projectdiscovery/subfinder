@@ -63,11 +63,18 @@ func (r *Resolver) lookup(ctx context.Context, host string) ([]string, error) {
 
 // lookupAddrs returns the A records of host, or its AAAA records when it has
 // no A record, so a host reachable only over IPv6 is not reported as unresolved.
-// The client must ask for both types (see NewDNSClient), so one query set gives
-// both answers. A client that only asks for A behaves as before.
+// A client that asks for both types (see NewDNSClient) answers from one query set;
+// any other client keeps the A-only lookup.
 func lookupAddrs(client *dnsx.DNSX, host string) ([]string, error) {
 	if iputil.IsIP(host) {
 		return []string{host}, nil
+	}
+
+	// A client built without NewDNSClient may carry no question types, and
+	// QueryMultiple would then send no question at all. Such a client keeps
+	// the A-only lookup it always had; its options are not changed.
+	if !asksTypes(client, dns.TypeA, dns.TypeAAAA) {
+		return client.Lookup(host)
 	}
 
 	data, err := client.QueryMultiple(host)
@@ -84,6 +91,25 @@ func lookupAddrs(client *dnsx.DNSX, host string) ([]string, error) {
 	}
 
 	return []string{}, errors.New("no ips found")
+}
+
+func asksTypes(client *dnsx.DNSX, want ...uint16) bool {
+	if client == nil || client.Options == nil {
+		return false
+	}
+	for _, w := range want {
+		found := false
+		for _, t := range client.Options.QuestionTypes {
+			if t == w {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 // NewDNSClient returns a DNS client that asks A and AAAA questions.
