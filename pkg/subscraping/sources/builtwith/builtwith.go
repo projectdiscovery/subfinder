@@ -94,6 +94,10 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 		}
 		for _, result := range data.Results {
 			for _, path := range result.Result.Paths {
+				// The root domain is listed without a subdomain label.
+				if path.SubDomain == "" || path.Domain == "" {
+					continue
+				}
 				select {
 				case <-ctx.Done():
 					return
