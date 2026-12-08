@@ -66,3 +66,11 @@ func TestBuiltwithReportsAPIError(t *testing.T) {
 	require.Equal(t, "API Key is incorrect", errs[0].Error())
 	require.Equal(t, 1, stats.Errors)
 }
+
+// BuiltWith lists the root domain as a path with an empty SubDomain. Joining it
+// unconditionally produced ".example.com", which is not a host.
+func TestBuiltwithSkipsPathsWithoutSubdomain(t *testing.T) {
+	hosts, errs, _ := run(t, http.StatusOK, `{"Results":[{"Result":{"Paths":[{"Domain":"example.com","SubDomain":""},{"Domain":"example.com","SubDomain":"www"}]}}]}`)
+	require.Empty(t, errs)
+	require.Equal(t, []string{"www.example.com"}, hosts)
+}
