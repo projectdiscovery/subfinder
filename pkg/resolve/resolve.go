@@ -186,7 +186,7 @@ func (r *ResolutionPool) resolveTask(task HostEntry) {
 	}
 
 	// A bounded pool already holds its slot until this result is delivered.
-	hosts, err := r.DNSClient.Lookup(task.Host)
+	hosts, err := lookupAddrs(r.DNSClient, task.Host)
 	if err != nil {
 		r.sendResult(Result{Type: Error, Host: task.Host, Source: task.Source, Error: err, WildcardCertificate: task.WildcardCertificate})
 

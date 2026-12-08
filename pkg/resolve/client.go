@@ -2,6 +2,9 @@ package resolve
 
 import (
 	"context"
+	"sync"
+
+	"github.com/miekg/dns"
 
 	"github.com/projectdiscovery/dnsx/libs/dnsx"
 )
@@ -54,7 +57,49 @@ func (r *Resolver) lookup(ctx context.Context, host string) ([]string, error) {
 	}
 
 	// DNSX does not accept a context: an active lookup completes within its own timeout.
-	return r.DNSClient.Lookup(host)
+	return lookupAddrs(r.DNSClient, host)
+}
+
+// aaaaClients caches, per client, a copy of it that asks AAAA questions.
+var aaaaClients sync.Map
+
+// lookupAddrs returns the A records of host, or its AAAA records when it has
+// no A record, so a host reachable only over IPv6 is not reported as unresolved.
+func lookupAddrs(client *dnsx.DNSX, host string) ([]string, error) {
+	hosts, err := client.Lookup(host)
+	if len(hosts) > 0 {
+		return hosts, nil
+	}
+
+	v6, v6Err := lookupAAAA(client, host)
+	if len(v6) > 0 {
+		return v6, nil
+	}
+	if err == nil {
+		err = v6Err
+	}
+
+	return hosts, err
+}
+
+func lookupAAAA(client *dnsx.DNSX, host string) ([]string, error) {
+	cached, ok := aaaaClients.Load(client)
+	if !ok {
+		options := *client.Options
+		options.QuestionTypes = []uint16{dns.TypeAAAA}
+		v6, err := dnsx.New(options)
+		if err != nil {
+			return nil, err
+		}
+		cached, _ = aaaaClients.LoadOrStore(client, v6)
+	}
+
+	data, err := cached.(*dnsx.DNSX).QueryOne(host)
+	if err != nil || data == nil {
+		return nil, err
+	}
+
+	return data.AAAA, nil
 }
 
 func (r *Resolver) acquire(ctx context.Context) error {
