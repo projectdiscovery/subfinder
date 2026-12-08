@@ -61,6 +61,7 @@ import (
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/thc"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/threatbook"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/urlscan"
+	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/validin"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/virustotal"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/waybackarchive"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/whoisxmlapi"
@@ -161,6 +162,7 @@ func TestSourceConcurrentResults(t *testing.T) {
 		{&shodan.Source{}, `{"domain":"example.com","subdomains":["one","two","three"]}`, 1, true},
 		{&sitedossier.Source{}, "one.example.com two.example.com three.example.com", 1, false},
 		{&urlscan.Source{}, `{"results":[{"task":{"domain":"one.example.com"}},{"task":{"domain":"two.example.com"}},{"task":{"domain":"three.example.com"}}]}`, 1, true},
+		{&validin.Source{}, `{"records":{"subdomains":[{"value":"one.example.com"},{"value":"two.example.com"},{"value":"three.example.com"}]}}`, 1, true},
 		{&virustotal.Source{}, `{"data":[{"id":"one.example.com"},{"id":"two.example.com"},{"id":"three.example.com"}]}`, 1, true},
 	}
 	for _, tc := range cases {
@@ -456,6 +458,7 @@ func concurrencySources() []subscraping.Source {
 		&thc.Source{},
 		&threatbook.Source{},
 		&urlscan.Source{},
+		&validin.Source{},
 		&virustotal.Source{},
 		&waybackarchive.Source{},
 		&whoisxmlapi.Source{},

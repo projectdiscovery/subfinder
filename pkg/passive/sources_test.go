@@ -61,6 +61,7 @@ var (
 		"merklemap",
 		"thc",
 		"urlscan",
+		"validin",
 		"subdomaincenter",
 	}
 
@@ -101,6 +102,7 @@ var (
 		"builtwith",
 		"digitalyama",
 		"urlscan",
+		"validin",
 		"subdomaincenter",
 	}
 
@@ -117,6 +119,7 @@ var (
 		"leakix",
 		"merklemap",
 		"urlscan",
+		"validin",
 		"subdomaincenter",
 		// "reconcloud",
 	}

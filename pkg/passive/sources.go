@@ -55,6 +55,7 @@ import (
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/thc"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/threatbook"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/urlscan"
+	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/validin"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/virustotal"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/waybackarchive"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/whoisxmlapi"
@@ -65,7 +66,7 @@ import (
 
 var AllSources = newSources()
 
-func newSources() [49]subscraping.Source {
+func newSources() [50]subscraping.Source {
 	return [...]subscraping.Source{
 		&alienvault.Source{},
 		&anubis.Source{},
@@ -112,6 +113,7 @@ func newSources() [49]subscraping.Source {
 		&thc.Source{},
 		&threatbook.Source{},
 		&urlscan.Source{},
+		&validin.Source{},
 		&virustotal.Source{},
 		&waybackarchive.Source{},
 		&whoisxmlapi.Source{},
