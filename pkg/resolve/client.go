@@ -2,11 +2,12 @@ package resolve
 
 import (
 	"context"
-	"sync"
+	"errors"
 
 	"github.com/miekg/dns"
 
 	"github.com/projectdiscovery/dnsx/libs/dnsx"
+	iputil "github.com/projectdiscovery/utils/ip"
 )
 
 // DefaultResolvers contains the default list of resolvers known to be good
@@ -60,46 +61,35 @@ func (r *Resolver) lookup(ctx context.Context, host string) ([]string, error) {
 	return lookupAddrs(r.DNSClient, host)
 }
 
-// aaaaClients caches, per client, a copy of it that asks AAAA questions.
-var aaaaClients sync.Map
-
 // lookupAddrs returns the A records of host, or its AAAA records when it has
 // no A record, so a host reachable only over IPv6 is not reported as unresolved.
+// The client must ask for both types (see NewDNSClient), so one query set gives
+// both answers. A client that only asks for A behaves as before.
 func lookupAddrs(client *dnsx.DNSX, host string) ([]string, error) {
-	hosts, err := client.Lookup(host)
-	if len(hosts) > 0 {
-		return hosts, nil
+	if iputil.IsIP(host) {
+		return []string{host}, nil
 	}
 
-	v6, v6Err := lookupAAAA(client, host)
-	if len(v6) > 0 {
-		return v6, nil
-	}
-	if err == nil {
-		err = v6Err
-	}
-
-	return hosts, err
-}
-
-func lookupAAAA(client *dnsx.DNSX, host string) ([]string, error) {
-	cached, ok := aaaaClients.Load(client)
-	if !ok {
-		options := *client.Options
-		options.QuestionTypes = []uint16{dns.TypeAAAA}
-		v6, err := dnsx.New(options)
-		if err != nil {
-			return nil, err
-		}
-		cached, _ = aaaaClients.LoadOrStore(client, v6)
-	}
-
-	data, err := cached.(*dnsx.DNSX).QueryOne(host)
-	if err != nil || data == nil {
+	data, err := client.QueryMultiple(host)
+	if err != nil {
 		return nil, err
 	}
+	if data != nil {
+		if len(data.A) > 0 {
+			return data.A, nil
+		}
+		if len(data.AAAA) > 0 {
+			return data.AAAA, nil
+		}
+	}
 
-	return data.AAAA, nil
+	return []string{}, errors.New("no ips found")
+}
+
+// NewDNSClient returns a DNS client that asks A and AAAA questions.
+func NewDNSClient(options dnsx.Options) (*dnsx.DNSX, error) {
+	options.QuestionTypes = []uint16{dns.TypeA, dns.TypeAAAA}
+	return dnsx.New(options)
 }
 
 func (r *Resolver) acquire(ctx context.Context) error {
