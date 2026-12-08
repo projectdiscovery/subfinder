@@ -76,3 +76,32 @@ func TestGithubStopsPagingAtMaxResults(t *testing.T) {
 	}
 	require.Equal(t, int32(1), searchRequests.Load(), "pages requested after the limit was met")
 }
+
+// A line longer than bufio.Scanner's 64KB default, as in a minified bundle,
+// must not stop the rest of the file from being read.
+func TestGithubReadsPastLongLines(t *testing.T) {
+	raw := strings.Repeat("a", 100*1024) + " long.example.com\nafter.example.com\n"
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		body := `{"total_count":1,"items":[{"name":"a","html_url":"https://github.com/o/r/blob/main/a.js","text_matches":[]}]}`
+		if req.URL.Host == "raw.githubusercontent.com" {
+			body = raw
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: req}, nil
+	})
+	extractor, err := subscraping.NewSubdomainExtractor("example.com")
+	require.NoError(t, err)
+	session := &subscraping.Session{Client: &http.Client{Transport: transport}, RequestLimiter: immediateLimiter{}, Extractor: extractor}
+
+	source := &Source{}
+	source.AddApiKeys([]string{"token"})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ctx = context.WithValue(ctx, subscraping.CtxSourceArg, source.Name())
+
+	var got []string
+	for result := range source.Run(ctx, "example.com", session) {
+		require.Equal(t, subscraping.Subdomain, result.Type, "%v", result.Error)
+		got = append(got, result.Value)
+	}
+	require.ElementsMatch(t, []string{"long.example.com", "after.example.com"}, got)
+}
