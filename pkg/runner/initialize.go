@@ -68,7 +68,7 @@ func (r *Runner) initializeResolver() error {
 
 	r.resolverClient = resolve.New()
 	var err error
-	r.resolverClient.DNSClient, err = dnsx.New(dnsx.Options{BaseResolvers: resolvers, MaxRetries: 5})
+	r.resolverClient.DNSClient, err = resolve.NewDNSClient(dnsx.Options{BaseResolvers: resolvers, MaxRetries: 5})
 	if err != nil {
 		return nil
 	}
