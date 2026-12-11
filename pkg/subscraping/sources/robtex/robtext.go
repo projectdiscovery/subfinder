@@ -122,6 +122,9 @@ func enumerate(ctx context.Context, session *subscraping.Session, keys *subscrap
 
 		results = append(results, response)
 	}
+	if err := scanner.Err(); err != nil {
+		return results, err
+	}
 
 	return results, nil
 }
