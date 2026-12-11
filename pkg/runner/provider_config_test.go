@@ -21,8 +21,21 @@ func TestNewRunnerRejectsMissingProviderConfig(t *testing.T) {
 // The default location is created when it is missing, so an absent default
 // must not stop the run.
 func TestNewRunnerAllowsAbsentDefaultProviderConfig(t *testing.T) {
-	_, err := NewRunner(&Options{ProviderConfig: defaultProviderConfigLocation, Resolvers: []string{"127.0.0.1"}, Threads: 1})
-	require.NoError(t, err)
+	orig := defaultProviderConfigLocation
+	defaultProviderConfigLocation = filepath.Join(t.TempDir(), "providers.yaml")
+	t.Cleanup(func() {
+		defaultProviderConfigLocation = orig
+	})
+
+	t.Run("default path", func(t *testing.T) {
+		_, err := NewRunner(&Options{ProviderConfig: defaultProviderConfigLocation, Resolvers: []string{"127.0.0.1"}, Threads: 1})
+		require.NoError(t, err)
+	})
+
+	t.Run("empty path", func(t *testing.T) {
+		_, err := NewRunner(&Options{ProviderConfig: "", Resolvers: []string{"127.0.0.1"}, Threads: 1})
+		require.NoError(t, err)
+	})
 }
 
 // A config that exists is still read from the path the user gave.
