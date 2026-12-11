@@ -66,7 +66,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			return
 		}
 
-		searchURL := fmt.Sprintf("https://gitlab.com/api/v4/search?scope=blobs&search=%s&per_page=100", domain)
+		searchURL := fmt.Sprintf("https://gitlab.com/api/v4/search?scope=blobs&search=%s&per_page=100", url.QueryEscape(domain))
 		s.enumerate(ctx, searchURL, domainRegexp(domain), keys, session, results, &run)
 
 	}()
@@ -123,23 +123,24 @@ func (s *Source) enumerate(ctx context.Context, searchURL string, domainRegexp *
 			if limitReached(session, run) {
 				return
 			}
-			// The original item.Path causes 404 error because the Gitlab API is expecting the url encoded path
-			fileUrl := fmt.Sprintf("https://gitlab.com/api/v4/projects/%d/repository/files/%s/raw?ref=%s", item.ProjectId, url.QueryEscape(item.Path), item.Ref)
+			// GitLab's repository/files/:file_path/raw endpoint requires %2F for
+			// path separators and %20 for spaces (not '+' from QueryEscape).
+			encodedPath := strings.ReplaceAll(url.QueryEscape(item.Path), "+", "%20")
+			fileUrl := fmt.Sprintf("https://gitlab.com/api/v4/projects/%d/repository/files/%s/raw?ref=%s", item.ProjectId, encodedPath, url.QueryEscape(item.Ref))
 			resp, err := keys.Do(session, func(key string) (*http.Response, error) {
 				run.requests.Add(1)
 				return session.Get(ctx, fileUrl, "", map[string]string{"PRIVATE-TOKEN": key})
 			})
+			defer session.DiscardHTTPResponse(resp)
 			if err != nil {
-				if resp == nil || (resp != nil && resp.StatusCode != http.StatusNotFound) {
-					session.DiscardHTTPResponse(resp)
-
+				if resp == nil || resp.StatusCode != http.StatusNotFound {
 					results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
 					run.errors.Add(1)
 					return
 				}
 			}
 
-			if resp.StatusCode == http.StatusOK {
+			if resp != nil && resp.StatusCode == http.StatusOK {
 				scanner := bufio.NewScanner(resp.Body)
 				// Minified files can hold lines over the 64KB default.
 				scanner.Buffer(nil, 10*1024*1024)
@@ -157,7 +158,6 @@ func (s *Source) enumerate(ctx context.Context, searchURL string, domainRegexp *
 					results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
 					run.errors.Add(1)
 				}
-				session.DiscardHTTPResponse(resp)
 			}
 		}(it)
 	}
