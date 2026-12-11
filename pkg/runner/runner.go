@@ -53,6 +53,14 @@ func NewRunner(options *Options) (*Runner, error) {
 
 	var providerKeys map[string][]string
 
+	// A provider config named on the command line is the file the keys are
+	// expected to come from: falling back to the default location would drop
+	// them without a word. Only an empty or default location may be absent,
+	// because the default one is created at the end of options parsing.
+	if options.ProviderConfig != "" && options.ProviderConfig != defaultProviderConfigLocation && !fileutil.FileExists(options.ProviderConfig) {
+		return nil, fmt.Errorf("provider config %s does not exist", options.ProviderConfig)
+	}
+
 	// Check if the application loading with any provider configuration, then take it
 	// Otherwise load the default provider config
 	if fileutil.FileExists(options.ProviderConfig) {
