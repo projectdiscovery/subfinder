@@ -118,3 +118,63 @@ func TestGitlabReadsPastLongLines(t *testing.T) {
 	}
 	require.ElementsMatch(t, []string{"long.example.com", "after.example.com"}, got)
 }
+
+type trackingCloser struct {
+	io.Reader
+	closed atomic.Bool
+}
+
+func (t *trackingCloser) Close() error {
+	t.closed.Store(true)
+	return nil
+}
+
+func TestGitlabEncodesFilePathAndRef(t *testing.T) {
+	var rawFileRequestURI string
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/api/v4/search" {
+			body := `[{"data":"x","project_id":42,"path":"dir/my file.txt","ref":"feat/v1+2#3"}]`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: req}, nil
+		}
+		rawFileRequestURI = req.URL.RequestURI()
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("api.example.com\n")), Header: http.Header{}, Request: req}, nil
+	})
+	extractor, err := subscraping.NewSubdomainExtractor("example.com")
+	require.NoError(t, err)
+	session := &subscraping.Session{Client: &http.Client{Transport: transport}, RequestLimiter: immediateLimiter{}, Extractor: extractor}
+
+	source := &Source{}
+	source.AddApiKeys([]string{"token"})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ctx = context.WithValue(ctx, subscraping.CtxSourceArg, source.Name())
+
+	for result := range source.Run(ctx, "example.com", session) {
+		require.Equal(t, subscraping.Subdomain, result.Type, "%v", result.Error)
+	}
+	require.Equal(t, "/api/v4/projects/42/repository/files/dir%2Fmy%20file.txt/raw?ref=feat%2Fv1%2B2%233", rawFileRequestURI)
+}
+
+func TestGitlabDiscardsBodyOn404(t *testing.T) {
+	notFoundBody := &trackingCloser{Reader: strings.NewReader("not found")}
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/api/v4/search" {
+			body := `[{"data":"x","project_id":1,"path":"missing.txt","ref":"main"}]`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: req}, nil
+		}
+		return &http.Response{StatusCode: http.StatusNotFound, Body: notFoundBody, Header: http.Header{}, Request: req}, nil
+	})
+	extractor, err := subscraping.NewSubdomainExtractor("example.com")
+	require.NoError(t, err)
+	session := &subscraping.Session{Client: &http.Client{Transport: transport}, RequestLimiter: immediateLimiter{}, Extractor: extractor}
+
+	source := &Source{}
+	source.AddApiKeys([]string{"token"})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ctx = context.WithValue(ctx, subscraping.CtxSourceArg, source.Name())
+
+	for range source.Run(ctx, "example.com", session) {
+	}
+	require.True(t, notFoundBody.closed.Load(), "404 response body must be closed to avoid leaking connections")
+}
