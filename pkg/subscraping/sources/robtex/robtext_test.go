@@ -90,3 +90,49 @@ func TestRobtexReportsReadError(t *testing.T) {
 	require.ErrorIs(t, errs[0], bufio.ErrTooLong)
 	require.Equal(t, 1, stats.Errors)
 }
+
+func TestRobtexPreservesPartialResultsOnReverseReadError(t *testing.T) {
+	oversized := `{"rrdata":"` + strings.Repeat("a", 70*1024) + `","rrtype":"A"}`
+	subs, errs, stats := run(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/forward/") {
+			_, _ = io.WriteString(w,
+				`{"rrname":"example.com","rrdata":"1.2.3.4","rrtype":"A"}`+"\n"+
+					`{"rrname":"example.com","rrdata":"5.6.7.8","rrtype":"A"}`+"\n")
+			return
+		}
+		if strings.Contains(r.URL.Path, "/reverse/1.2.3.4") {
+			_, _ = io.WriteString(w,
+				`{"rrname":"1.2.3.4","rrdata":"before.example.com","rrtype":"A"}`+"\n"+
+					oversized+"\n"+
+					`{"rrname":"1.2.3.4","rrdata":"after.example.com","rrtype":"A"}`+"\n")
+			return
+		}
+		_, _ = io.WriteString(w, `{"rrname":"5.6.7.8","rrdata":"second.example.com","rrtype":"A"}`+"\n")
+	})
+
+	require.Equal(t, []string{"before.example.com", "second.example.com"}, subs)
+	require.Len(t, errs, 1)
+	require.ErrorIs(t, errs[0], bufio.ErrTooLong)
+	require.Equal(t, 2, stats.Results)
+	require.Equal(t, 1, stats.Errors)
+}
+
+func TestRobtexPreservesPartialResultsOnForwardReadError(t *testing.T) {
+	oversized := `{"rrname":"example.com","rrdata":"` + strings.Repeat("a", 70*1024) + `","rrtype":"A"}`
+	subs, errs, stats := run(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/forward/") {
+			_, _ = io.WriteString(w,
+				`{"rrname":"example.com","rrdata":"1.2.3.4","rrtype":"A"}`+"\n"+
+					oversized+"\n"+
+					`{"rrname":"example.com","rrdata":"5.6.7.8","rrtype":"A"}`+"\n")
+			return
+		}
+		_, _ = io.WriteString(w, `{"rrname":"1.2.3.4","rrdata":"partial.example.com","rrtype":"A"}`+"\n")
+	})
+
+	require.Equal(t, []string{"partial.example.com"}, subs)
+	require.Len(t, errs, 1)
+	require.ErrorIs(t, errs[0], bufio.ErrTooLong)
+	require.Equal(t, 1, stats.Results)
+	require.Equal(t, 1, stats.Errors)
+}

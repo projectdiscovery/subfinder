@@ -62,9 +62,12 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 
 		ips, err := enumerate(ctx, session, keys, fmt.Sprintf("%s/forward/%s", baseURL, domain), headers)
 		if err != nil {
-			results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
-			stats.Errors++
-			return
+			select {
+			case <-ctx.Done():
+				return
+			case results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}:
+				stats.Errors++
+			}
 		}
 
 		for _, result := range ips {
@@ -75,18 +78,22 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			}
 			if result.Rrtype == addrRecord || result.Rrtype == iPv6AddrRecord {
 				domains, err := enumerate(ctx, session, keys, fmt.Sprintf("%s/reverse/%s", baseURL, result.Rrdata), headers)
-				if err != nil {
-					results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
-					stats.Errors++
-					return
-				}
-				for _, result := range domains {
+				for _, domainResult := range domains {
 					select {
 					case <-ctx.Done():
 						return
-					case results <- subscraping.Result{Source: s.Name(), Type: subscraping.Subdomain, Value: result.Rrdata}:
+					case results <- subscraping.Result{Source: s.Name(), Type: subscraping.Subdomain, Value: domainResult.Rrdata}:
 						stats.Results++
 					}
+				}
+				if err != nil {
+					select {
+					case <-ctx.Done():
+						return
+					case results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}:
+						stats.Errors++
+					}
+					continue
 				}
 			}
 		}
