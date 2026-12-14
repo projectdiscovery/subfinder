@@ -49,6 +49,7 @@ var (
 		"threatbook",
 		"virustotal",
 		"waybackarchive",
+		"whoisfreaks",
 		"whoisxmlapi",
 		"windvane",
 		"zoomeyeapi",
