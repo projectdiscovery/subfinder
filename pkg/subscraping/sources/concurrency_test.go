@@ -39,6 +39,7 @@ import (
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/github"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/gitlab"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/hackertarget"
+	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/hexawatch" //nolint:depguard // no depguard config exists, so every non-standard import is flagged.
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/hudsonrock"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/intelx"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/leakix"
@@ -158,6 +159,12 @@ func TestSourceConcurrentResults(t *testing.T) {
 		{&censys.Source{}, `{"result":{"hits":[{"certificate_v1":{"resource":{"names":["one.example.com","two.example.com","three.example.com"]}}}]}}`, 1, true},
 		{&crtname.Source{}, "one.example.com\ntwo.example.com\nthree.example.com\n", 1, true},
 		{&driftnet.Source{}, `{"summary":{"values":{"one.example.com":1,"two.example.com":1,"three.example.com":1}}}`, 4, false},
+		{
+			&hexawatch.Source{},
+			`{"hits":[{"san":"one.example.com"},{"san":"two.example.com"},{"san":"three.example.com"}],"next_cursor":""}`,
+			1,
+			true,
+		},
 		{&merklemap.Source{}, `{"count":3,"results":[{"hostname":"one.example.com"},{"hostname":"two.example.com"},{"hostname":"three.example.com"}]}`, 1, true},
 		{&shodan.Source{}, `{"domain":"example.com","subdomains":["one","two","three"]}`, 1, true},
 		{&sitedossier.Source{}, "one.example.com two.example.com three.example.com", 1, false},
@@ -436,6 +443,7 @@ func concurrencySources() []subscraping.Source {
 		&github.Source{},
 		&gitlab.Source{},
 		&hackertarget.Source{},
+		&hexawatch.Source{},
 		&hudsonrock.Source{},
 		&intelx.Source{},
 		&leakix.Source{},
