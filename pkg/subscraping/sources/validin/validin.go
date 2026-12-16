@@ -24,6 +24,8 @@ type response struct {
 			Value string `json:"value"`
 		} `json:"subdomains"`
 	} `json:"records"`
+	Limited         bool `json:"limited"`
+	RecordsReturned int  `json:"records_returned"`
 }
 
 // Source is the passive scraping agent
@@ -91,6 +93,17 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			if session.MaxResults > 0 && stats.Results >= session.MaxResults {
 				return
 			}
+		}
+
+		// The plan caps the result count and says so. Report the cap rather
+		// than presenting a truncated list as complete. A -max-results cap
+		// returns above, so it is not reported as a plan limit.
+		if data.Limited {
+			results <- subscraping.Result{
+				Source: s.Name(), Type: subscraping.Error,
+				Error: fmt.Errorf("results truncated at %d subdomains by the plan limit, more exist", data.RecordsReturned),
+			}
+			stats.Errors++
 		}
 	}()
 

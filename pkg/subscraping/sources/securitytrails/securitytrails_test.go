@@ -28,12 +28,22 @@ func (r *rewriteTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 // was asked for.
 func run(t *testing.T, domain string, labels []string) []string {
 	t.Helper()
+	var hosts []string
+	for _, result := range serve(t, domain, map[string]any{"subdomains": labels}) {
+		require.NotEqual(t, subscraping.Error, result.Type, result.Error)
+		hosts = append(hosts, result.Value)
+	}
+	return hosts
+}
+
+func serve(t *testing.T, domain string, body map[string]any) []subscraping.Result {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"subdomains": labels})
+		_ = json.NewEncoder(w).Encode(body)
 	}))
 	t.Cleanup(server.Close)
 	target, err := url.Parse(server.URL)
@@ -49,12 +59,11 @@ func run(t *testing.T, domain string, labels []string) []string {
 
 	source := &Source{}
 	source.AddApiKeys([]string{"test-key"})
-	var hosts []string
+	var results []subscraping.Result
 	for result := range source.Run(ctx, domain, session) {
-		require.NotEqual(t, subscraping.Error, result.Type, result.Error)
-		hosts = append(hosts, result.Value)
+		results = append(results, result)
 	}
-	return hosts
+	return results
 }
 
 func TestSecuritytrailsSubdomainLabels(t *testing.T) {
@@ -68,4 +77,18 @@ func TestSecuritytrailsSubdomainLabels(t *testing.T) {
 	privateLabels := []string{"www", "foo.cloud", "api.foo.cloud"}
 	require.Equal(t, []string{"foo.cloud.fedoraproject.org", "api.foo.cloud.fedoraproject.org"}, run(t, "cloud.fedoraproject.org", privateLabels))
 	require.Equal(t, []string{"api.foo.cloud.fedoraproject.org"}, run(t, "foo.cloud.fedoraproject.org", privateLabels))
+}
+
+func TestSecuritytrailsReportsPlanLimit(t *testing.T) {
+	results := serve(t, "example.com", map[string]any{
+		"subdomains":      []string{"www", "dev"},
+		"subdomain_count": 5,
+		"meta":            map[string]any{"limit_reached": true},
+	})
+
+	require.Len(t, results, 3)
+	require.Equal(t, subscraping.Subdomain, results[0].Type)
+	require.Equal(t, subscraping.Subdomain, results[1].Type)
+	require.Equal(t, subscraping.Error, results[2].Type)
+	require.EqualError(t, results[2].Error, "results truncated at 2 of 5 subdomains by the plan limit")
 }
