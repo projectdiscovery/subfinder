@@ -28,6 +28,7 @@ import (
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/commoncrawl"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/crtname"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/crtsh"
+	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/ctq"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/digitalyama"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/dnsdb"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/dnsdumpster"
@@ -425,6 +426,7 @@ func concurrencySources() []subscraping.Source {
 		&commoncrawl.Source{},
 		&crtname.Source{},
 		&crtsh.Source{},
+		&ctq.Source{},
 		&digitalyama.Source{},
 		&dnsdb.Source{},
 		&dnsdumpster.Source{},
