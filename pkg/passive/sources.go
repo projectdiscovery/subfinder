@@ -34,6 +34,7 @@ import (
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/fullhunt"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/github"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/hackertarget"
+	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/hexawatch" //nolint:depguard // no depguard config exists, so every non-standard import is flagged.
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/hudsonrock"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/intelx"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/leakix"
@@ -66,7 +67,7 @@ import (
 
 var AllSources = newSources()
 
-func newSources() [50]subscraping.Source {
+func newSources() [51]subscraping.Source {
 	return [...]subscraping.Source{
 		&alienvault.Source{},
 		&anubis.Source{},
@@ -91,6 +92,7 @@ func newSources() [50]subscraping.Source {
 		&fullhunt.Source{},
 		&github.Source{},
 		&hackertarget.Source{},
+		&hexawatch.Source{},
 		&hudsonrock.Source{},
 		&intelx.Source{},
 		&leakix.Source{},

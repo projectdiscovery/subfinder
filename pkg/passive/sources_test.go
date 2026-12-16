@@ -33,6 +33,7 @@ var (
 		"fullhunt",
 		"github",
 		"hackertarget",
+		"hexawatch", //nolint:goconst // each expected-sources list names the source.
 		"intelx",
 		"netlas",
 		"onyphe",
@@ -84,6 +85,7 @@ var (
 		"fofa",
 		"fullhunt",
 		"hackertarget",
+		"hexawatch",
 		"intelx",
 		"onyphe",
 		"quake",
@@ -114,6 +116,7 @@ var (
 		"dnsdb",
 		"driftnet",
 		"hackertarget",
+		"hexawatch",
 		"scanmalware",
 		"virustotal",
 		"leakix",
