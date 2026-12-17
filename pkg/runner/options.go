@@ -300,6 +300,7 @@ var defaultRateLimits = []string{
 	"shodan=1/s",
 	"virustotal=4/m",
 	"hackertarget=2/s",
+	"hexawatch=10/s",
 	"waybackarchive=15/m",
 	"whoisxmlapi=50/s",
 	"securitytrails=2/s",

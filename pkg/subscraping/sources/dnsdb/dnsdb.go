@@ -169,6 +169,11 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 				}
 			}
 
+			// The body is classified here: every branch below either pages with a
+			// fresh request or stops, so release this response once instead of
+			// only on the branches that end the loop.
+			session.DiscardHTTPResponse(resp)
+
 			// Check the terminating jsonl object's condition. There are 3 possible scenarios:
 			// 1. "limited" - There are more results available, make another query with an offset
 			// 2. "succeeded" - The query completed successfully and all results were sent.
@@ -198,7 +203,6 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 				stats.Errors++
 			}
 
-			session.DiscardHTTPResponse(resp)
 			break
 		}
 	}()
