@@ -2,13 +2,18 @@ package whoisfreaks_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/gologger/levels"
+	"github.com/projectdiscovery/gologger/writer"
 	"github.com/stretchr/testify/require" //nolint:depguard // no depguard config: only the standard library is allowed
 
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping"                     //nolint:depguard // no depguard config: only the standard library is allowed
@@ -507,4 +512,102 @@ func TestWhoisFreaksSkipsBlankNames(t *testing.T) {
 		return reply(req, http.StatusOK, page(1, "", firstName))
 	})
 	require.Equal(t, []string{firstName}, values(results, subscraping.Subdomain))
+}
+
+func TestWhoisFreaksRetriesWhenAnotherKeyIsInvalid(t *testing.T) {
+	t.Parallel()
+
+	throttledPageTwo := false
+
+	results := runWithKeys(context.Background(), t, []string{"good-key", "bad-key"}, 0,
+		func(req *http.Request) (*http.Response, error) {
+			if req.URL.Query().Get(keyParam) == "bad-key" {
+				return reply(req, http.StatusUnauthorized, `{"status":false}`)
+			}
+
+			if req.URL.Query().Get(pageParam) == "1" {
+				return reply(req, http.StatusOK, page(2, firstName))
+			}
+
+			if !throttledPageTwo {
+				throttledPageTwo = true
+
+				return throttled(req, "0")
+			}
+
+			return reply(req, http.StatusOK, page(2, secondName))
+		})
+
+	require.Equal(t, []string{firstName, secondName}, values(results, subscraping.Subdomain))
+	require.Empty(t, values(results, subscraping.Error))
+}
+
+type logCapture struct {
+	mu      sync.Mutex
+	entries []string
+}
+
+func (w *logCapture) Write(data []byte, _ levels.Level) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	w.entries = append(w.entries, string(data))
+}
+
+func (w *logCapture) combined() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return strings.Join(w.entries, "\n")
+}
+
+func captureLogs(t *testing.T) *logCapture {
+	t.Helper()
+
+	logs := &logCapture{}
+	gologger.DefaultLogger.SetWriter(logs)
+	gologger.DefaultLogger.SetMaxLevel(levels.LevelVerbose)
+	t.Cleanup(func() {
+		gologger.DefaultLogger.SetMaxLevel(levels.LevelInfo)
+		gologger.DefaultLogger.SetWriter(writer.NewCLI())
+	})
+
+	return logs
+}
+
+func errorText(results []subscraping.Result) string {
+	for _, result := range results {
+		if result.Type == subscraping.Error {
+			return result.Error.Error()
+		}
+	}
+
+	return ""
+}
+
+func TestWhoisFreaksRedactsKeyFromErrorsAndLogs(t *testing.T) {
+	t.Run("status error", func(t *testing.T) {
+		logs := captureLogs(t)
+
+		results := run(context.Background(), t, 0, func(req *http.Request) (*http.Response, error) {
+			return reply(req, http.StatusUnauthorized, `{"status":false}`)
+		})
+
+		errText := errorText(results)
+		require.Contains(t, errText, "apiKey=redacted")
+		require.NotContains(t, errText, testKey)
+		require.Contains(t, logs.combined(), "Response for failed request against")
+		require.Contains(t, logs.combined(), "apiKey=redacted")
+		require.NotContains(t, logs.combined(), testKey)
+	})
+
+	t.Run("transport error", func(t *testing.T) {
+		results := run(context.Background(), t, 0, func(req *http.Request) (*http.Response, error) {
+			return nil, errors.New("connection reset")
+		})
+
+		errText := errorText(results)
+		require.Contains(t, errText, "apiKey=redacted")
+		require.NotContains(t, errText, testKey)
+	})
 }

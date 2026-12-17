@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -141,7 +142,12 @@ func (s *Session) HTTPRequest(ctx context.Context, method, requestURL, cookies s
 		return nil, mrlErr
 	}
 
-	return httpRequestWrapper(s.Client, req, s.MaxResponseBodySize)
+	var redactURL func(string) string
+	if redact, ok := ctx.Value(CtxRedactURLArg).(func(string) string); ok {
+		redactURL = redact
+	}
+
+	return httpRequestWrapper(s.Client, req, s.MaxResponseBodySize, redactURL)
 }
 
 // DiscardHTTPResponse discards the response content by demand
@@ -171,10 +177,10 @@ func (s *Session) Close() {
 	s.Client.CloseIdleConnections()
 }
 
-func httpRequestWrapper(client *http.Client, request *http.Request, maxResponseBodySize int64) (*http.Response, error) {
+func httpRequestWrapper(client *http.Client, request *http.Request, maxResponseBodySize int64, redactURL ...func(string) string) (*http.Response, error) {
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, err
+		return nil, redactHTTPError(err, redactURL)
 	}
 
 	// Optionally cap the untrusted response body centrally so every source
@@ -182,7 +188,7 @@ func httpRequestWrapper(client *http.Client, request *http.Request, maxResponseB
 	LimitResponseBody(response, maxResponseBodySize)
 
 	if response.StatusCode != http.StatusOK {
-		requestURL, _ := url.QueryUnescape(request.URL.String())
+		requestURL, _ := url.QueryUnescape(redactURLString(request.URL.String(), redactURL))
 
 		gologger.Debug().MsgFunc(func() string {
 			if response.Body == nil {
@@ -207,6 +213,28 @@ func httpRequestWrapper(client *http.Client, request *http.Request, maxResponseB
 		return response, &StatusCodeError{StatusCode: response.StatusCode, URL: requestURL}
 	}
 	return response, nil
+}
+
+func redactURLString(rawURL string, redactURL []func(string) string) string {
+	for _, redact := range redactURL {
+		if redact != nil {
+			rawURL = redact(rawURL)
+		}
+	}
+	return rawURL
+}
+
+func redactHTTPError(err error, redactURL []func(string) string) error {
+	if err == nil || len(redactURL) == 0 {
+		return err
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		redacted := *urlErr
+		redacted.URL = redactURLString(redacted.URL, redactURL)
+		return &redacted
+	}
+	return err
 }
 
 type errReader struct {

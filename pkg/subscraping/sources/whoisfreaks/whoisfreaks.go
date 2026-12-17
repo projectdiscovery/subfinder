@@ -74,6 +74,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			return
 		}
 
+		ctx = context.WithValue(ctx, subscraping.CtxRedactURLArg, redactAPIKey)
 		s.enumerate(ctx, domain, session, keys, results, &stats)
 	}()
 
@@ -196,12 +197,21 @@ func (s *Source) fetchPage(ctx context.Context, domain string, page int, session
 	var data response
 
 	for retries := 0; ; retries++ {
+		var (
+			throttledWait time.Duration
+			sawThrottle   bool
+		)
 		//nolint:bodyclose // false positive: DiscardHTTPResponse below drains and closes the body
 		resp, err := keys.Do(session, func(key string) (*http.Response, error) {
 			stats.Requests++
 			query := url.Values{"apiKey": {key}, "domain": {domain}, "page": {strconv.Itoa(page)}}
 
-			return session.SimpleGet(ctx, endpoint+"?"+query.Encode())
+			requestResp, requestErr := session.SimpleGet(ctx, endpoint+"?"+query.Encode())
+			if wait, ok := resetWait(requestResp); ok && (!sawThrottle || wait < throttledWait) {
+				throttledWait, sawThrottle = wait, true
+			}
+
+			return requestResp, requestErr
 		})
 		if err == nil {
 			err = jsoniter.NewDecoder(resp.Body).Decode(&data)
@@ -216,6 +226,9 @@ func (s *Source) fetchPage(ctx context.Context, domain string, page int, session
 		}
 
 		wait, throttled := resetWait(resp)
+		if !throttled && sawThrottle {
+			wait, throttled = throttledWait, true
+		}
 
 		session.DiscardHTTPResponse(resp)
 
@@ -251,4 +264,22 @@ func resetWait(resp *http.Response) (time.Duration, bool) {
 	}
 
 	return time.Duration(min(nanoseconds, int64(maxWait))), true
+}
+
+// redactAPIKey masks the key in diagnostic URLs and errors.
+func redactAPIKey(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL
+	}
+
+	query := u.Query()
+	if !query.Has("apiKey") {
+		return rawURL
+	}
+
+	query.Set("apiKey", "redacted")
+	u.RawQuery = query.Encode()
+
+	return u.String()
 }
