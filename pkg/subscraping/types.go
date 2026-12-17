@@ -13,6 +13,9 @@ type CtxArg string
 
 const (
 	CtxSourceArg CtxArg = "source"
+	// CtxRedactURLArg holds an optional func(string) string that masks secrets
+	// in request URLs before they are logged or returned in errors.
+	CtxRedactURLArg CtxArg = "redact-url"
 )
 
 type CustomRateLimit struct {
