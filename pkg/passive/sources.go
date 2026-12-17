@@ -57,6 +57,7 @@ import (
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/threatbook"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/urlscan"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/validin"
+	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/vantaprism"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/virustotal"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/waybackarchive"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/whoisfreaks" //nolint:depguard // no depguard config: only the standard library is allowed
@@ -68,7 +69,7 @@ import (
 
 var AllSources = newSources()
 
-func newSources() [52]subscraping.Source {
+func newSources() [53]subscraping.Source {
 	return [...]subscraping.Source{
 		&alienvault.Source{},
 		&anubis.Source{},
@@ -117,6 +118,7 @@ func newSources() [52]subscraping.Source {
 		&threatbook.Source{},
 		&urlscan.Source{},
 		&validin.Source{},
+		&vantaprism.Source{},
 		&virustotal.Source{},
 		&waybackarchive.Source{},
 		&whoisfreaks.Source{},
