@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -217,11 +216,7 @@ func addRateLimiter(ctx context.Context, multiRateLimiter *ratelimit.MultiLimite
 }
 
 func (a *Agent) GetStatistics() map[string]subscraping.Statistics {
-	stats := make(map[string]subscraping.Statistics)
-	sort.Slice(a.sources, func(i, j int) bool {
-		return a.sources[i].Name() > a.sources[j].Name()
-	})
-
+	stats := make(map[string]subscraping.Statistics, len(a.sources))
 	for _, source := range a.sources {
 		stats[source.Name()] = source.Statistics()
 	}
