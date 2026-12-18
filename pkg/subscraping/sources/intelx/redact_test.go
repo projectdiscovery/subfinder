@@ -128,8 +128,35 @@ func TestIntelXRedactsKeyFromErrorsAndLogs(t *testing.T) {
 }
 
 func TestIntelXRedactAPIKey(t *testing.T) {
-	require.Equal(t,
-		"https://2.intelx.io/phonebook/search/result?id=abc&k=redacted&limit=10000",
-		redactAPIKey("https://2.intelx.io/phonebook/search/result?k="+redactTestKey+"&id=abc&limit=10000"))
-	require.Equal(t, "https://2.intelx.io/phonebook/search", redactAPIKey("https://2.intelx.io/phonebook/search"))
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "result URL keeps parameter order",
+			in:   "https://2.intelx.io/phonebook/search/result?k=" + redactTestKey + "&id=abc&limit=10000",
+			want: "https://2.intelx.io/phonebook/search/result?k=redacted&id=abc&limit=10000",
+		},
+		{
+			name: "no query",
+			in:   "https://2.intelx.io/phonebook/search",
+			want: "https://2.intelx.io/phonebook/search",
+		},
+		{
+			name: "URL that does not parse",
+			in:   "https://%zz/phonebook/search?k=" + redactTestKey,
+			want: "https://%zz/phonebook/search?k=redacted",
+		},
+		{
+			name: "value that url.ParseQuery rejects",
+			in:   "https://2.intelx.io/phonebook/search?k=" + redactTestKey + ";tail",
+			want: "https://2.intelx.io/phonebook/search?k=redacted",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, redactAPIKey(tt.in))
+		})
+	}
 }

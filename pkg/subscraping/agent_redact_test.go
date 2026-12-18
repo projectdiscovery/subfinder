@@ -203,3 +203,60 @@ func TestHTTPRequest_RedactsKeyWhenURLIsInvalid(t *testing.T) {
 	assert.NotContains(t, err.Error(), testAPIKey)
 	assert.Contains(t, err.Error(), "apikey=redacted")
 }
+
+// TestHTTPRequestWrapper_RedactsKeyInWrappedErrorOtherSpelling covers a
+// wrapped error that repeats the key with different percent escapes, so an
+// exact match on the original value would miss it.
+func TestHTTPRequestWrapper_RedactsKeyInWrappedErrorOtherSpelling(t *testing.T) {
+	reencoded := "%" + fmt.Sprintf("%02x", testAPIKey[0]) + testAPIKey[1:]
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("failed to parse Location header %q", "/%zz?apiKey="+reencoded)
+	})}
+	req, err := http.NewRequest(http.MethodGet, "https://example.test/api?apiKey="+testAPIKey, nil)
+	require.NoError(t, err)
+
+	_, err = httpRequestWrapper(client, req, 0)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), testAPIKey[1:])
+	assert.Contains(t, err.Error(), "apiKey=redacted")
+}
+
+// TestHTTPRequestWrapper_RedactsMalformedValueInWrappedError covers a key
+// value that url.ParseQuery rejects. It must still be masked when a wrapped
+// error repeats it without the rest of the URL.
+func TestHTTPRequestWrapper_RedactsMalformedValueInWrappedError(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("upstream rejected query %s", req.URL.RawQuery)
+	})}
+	req, err := http.NewRequest(http.MethodGet, "https://example.test/api?apiKey="+testAPIKey+";tail&domain=example.com", nil)
+	require.NoError(t, err)
+
+	_, err = httpRequestWrapper(client, req, 0)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), testAPIKey)
+	assert.Contains(t, err.Error(), "domain=example.com")
+}
+
+// TestHTTPRequestWrapper_SourceRedactorRunsOnWrappedError makes sure a source
+// redactor, such as the one IntelX registers for k, also masks a URL that a
+// wrapped error quotes.
+func TestHTTPRequestWrapper_SourceRedactorRunsOnWrappedError(t *testing.T) {
+	reencoded := "%" + fmt.Sprintf("%02X", testAPIKey[0]) + testAPIKey[1:]
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("failed to parse Location header %q", "/%zz?k="+reencoded)
+	})}
+	req, err := http.NewRequest(http.MethodGet, "https://example.test/search?k="+testAPIKey, nil)
+	require.NoError(t, err)
+
+	redactK := func(rawURL string) string { return RedactQueryParam(rawURL, "k") }
+	_, err = httpRequestWrapper(client, req, 0, redactK)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), testAPIKey[1:])
+	assert.Contains(t, err.Error(), "k=redacted")
+}
+
+func TestRedactQueryParam(t *testing.T) {
+	assert.Equal(t, "https://example.test/?K=redacted&id=1", RedactQueryParam("https://example.test/?K="+testAPIKey+"&id=1", "k"))
+	assert.Equal(t, "https://%zz/?k=redacted", RedactQueryParam("https://%zz/?k="+testAPIKey, "k"))
+	assert.Equal(t, "https://example.test/?key="+testAPIKey, RedactQueryParam("https://example.test/?key="+testAPIKey, "k"))
+}
