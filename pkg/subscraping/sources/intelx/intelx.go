@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"sync"
 	"time"
@@ -73,6 +74,8 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			stats.Skipped = true
 			return
 		}
+
+		ctx = context.WithValue(ctx, subscraping.CtxRedactURLArg, redactAPIKey)
 
 		reqBody := requestBody{
 			Term:       domain,
@@ -192,4 +195,24 @@ func (s *Source) Statistics() subscraping.Statistics {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.stats
+}
+
+// redactAPIKey masks the key that IntelX takes in its k query parameter, so
+// the URLs of failed search and result requests can be logged and returned in
+// errors without it.
+func redactAPIKey(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL
+	}
+
+	query := u.Query()
+	if !query.Has("k") {
+		return rawURL
+	}
+
+	query.Set("k", "redacted")
+	u.RawQuery = query.Encode()
+
+	return u.String()
 }

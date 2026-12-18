@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -233,10 +234,78 @@ func redactHTTPError(err error, redactURL []func(string) string) error {
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
 		redacted := *urlErr
-		redacted.URL = redactURLString(redacted.URL, redactURL)
+		redacted.URL = redactURLString(urlErr.URL, redactURL)
+		redacted.Err = redactErrorText(urlErr.Err, secretQueryValues(urlErr.URL, redacted.URL))
 		return &redacted
 	}
 	return err
+}
+
+// secretQueryValues returns the query values that redaction changed between
+// the original and the redacted URL, so the same values can be masked
+// wherever else they show up, such as in the text of a wrapped error.
+func secretQueryValues(original, redacted string) []string {
+	originalQuery := parseQueryOf(original)
+	redactedQuery := parseQueryOf(redacted)
+	var secrets []string
+	for name, values := range originalQuery {
+		if slices.Equal(values, redactedQuery[name]) {
+			continue
+		}
+		for _, value := range values {
+			if value == "" || value == "redacted" {
+				continue
+			}
+			secrets = append(secrets, value)
+			if escaped := url.QueryEscape(value); escaped != value {
+				secrets = append(secrets, escaped)
+			}
+		}
+	}
+	return secrets
+}
+
+func parseQueryOf(rawURL string) url.Values {
+	rawURL, _, _ = strings.Cut(rawURL, "#")
+	_, query, ok := strings.Cut(rawURL, "?")
+	if !ok {
+		return nil
+	}
+	values, _ := url.ParseQuery(query)
+	return values
+}
+
+// redactErrorText masks every secret in the message of err. The original error
+// stays reachable through Unwrap, so checks such as errors.Is and timeouts
+// keep working.
+func redactErrorText(err error, secrets []string) error {
+	if err == nil || len(secrets) == 0 {
+		return err
+	}
+	msg := err.Error()
+	redactedMsg := msg
+	for _, secret := range secrets {
+		redactedMsg = strings.ReplaceAll(redactedMsg, secret, "redacted")
+	}
+	if redactedMsg == msg {
+		return err
+	}
+	return &redactedError{msg: redactedMsg, err: err}
+}
+
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+
+func (e *redactedError) Unwrap() error { return e.err }
+
+// Timeout lets url.Error.Timeout see through the redaction.
+func (e *redactedError) Timeout() bool {
+	var timeout interface{ Timeout() bool }
+	return errors.As(e.err, &timeout) && timeout.Timeout()
 }
 
 // credentialQueryParams are the query parameters that sources use to send an
@@ -257,11 +326,13 @@ var credentialQueryParams = map[string]struct{}{
 // without the key. The rest of the URL, including the order of the other
 // parameters, is left as it is.
 func redactQueryCredentials(rawURL string) string {
-	base, query, ok := strings.Cut(rawURL, "?")
+	// The fragment comes last and may itself contain a "?", so split it off
+	// before looking for the query.
+	withoutFragment, fragment, hasFragment := strings.Cut(rawURL, "#")
+	base, query, ok := strings.Cut(withoutFragment, "?")
 	if !ok || query == "" {
 		return rawURL
 	}
-	query, fragment, hasFragment := strings.Cut(query, "#")
 
 	params := strings.Split(query, "&")
 	changed := false

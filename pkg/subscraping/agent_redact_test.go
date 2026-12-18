@@ -2,6 +2,7 @@ package subscraping
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -60,6 +61,11 @@ func TestRedactQueryCredentials(t *testing.T) {
 			name: "no query",
 			in:   "https://example.com/api/v1/example.com",
 			want: "https://example.com/api/v1/example.com",
+		},
+		{
+			name: "question mark only inside the fragment",
+			in:   "https://example.test/path#section?key=" + testAPIKey,
+			want: "https://example.test/path#section?key=" + testAPIKey,
 		},
 		{
 			name: "parameter that only ends in key",
@@ -143,3 +149,45 @@ func TestHTTPRequestWrapper_SourceRedactorStillRuns(t *testing.T) {
 	assert.NotContains(t, err.Error(), testAPIKey)
 	assert.Contains(t, err.Error(), "/v1/user/redacted?key=redacted")
 }
+
+// TestHTTPRequestWrapper_RedactsKeyInWrappedError covers a transport error
+// whose own text repeats the URL, such as a bad Location header on a
+// redirect. The key must not survive there either.
+func TestHTTPRequestWrapper_RedactsKeyInWrappedError(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("failed to parse Location header %q", "/%zz?"+req.URL.RawQuery)
+	})}
+	req, err := http.NewRequest(http.MethodGet, "https://example.test/api?apiKey="+testAPIKey+"&domain=example.com", nil)
+	require.NoError(t, err)
+
+	_, err = httpRequestWrapper(client, req, 0)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), testAPIKey)
+	assert.Contains(t, err.Error(), "apiKey=redacted")
+}
+
+// TestHTTPRequestWrapper_WrappedErrorKeepsTimeout makes sure redacting the
+// message does not hide that the request timed out.
+func TestHTTPRequestWrapper_WrappedErrorKeepsTimeout(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return nil, timeoutError{msg: "timeout calling " + req.URL.String()}
+	})}
+	req, err := http.NewRequest(http.MethodGet, "https://example.test/api?key="+testAPIKey, nil)
+	require.NoError(t, err)
+
+	_, err = httpRequestWrapper(client, req, 0)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), testAPIKey)
+
+	var urlErr *url.Error
+	require.ErrorAs(t, err, &urlErr)
+	assert.True(t, urlErr.Timeout())
+	var timeout timeoutError
+	assert.ErrorAs(t, err, &timeout)
+}
+
+type timeoutError struct{ msg string }
+
+func (e timeoutError) Error() string { return e.msg }
+
+func (e timeoutError) Timeout() bool { return true }
