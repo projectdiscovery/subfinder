@@ -1,6 +1,7 @@
 package subscraping
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -191,3 +192,14 @@ type timeoutError struct{ msg string }
 func (e timeoutError) Error() string { return e.msg }
 
 func (e timeoutError) Timeout() bool { return true }
+
+func TestHTTPRequest_RedactsKeyWhenURLIsInvalid(t *testing.T) {
+	// A key read from a CRLF .env file keeps its trailing \r, which makes
+	// url.Parse fail and echo the whole URL in its error.
+	s := &Session{}
+
+	_, err := s.SimpleGet(context.Background(), "https://example.test/api?apikey="+testAPIKey+"\r")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), testAPIKey)
+	assert.Contains(t, err.Error(), "apikey=redacted")
+}
