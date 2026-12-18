@@ -19,9 +19,11 @@ import (
 
 type response struct {
 	Meta struct {
-		ScrollID string `json:"scroll_id"`
+		ScrollID     string `json:"scroll_id"`
+		LimitReached bool   `json:"limit_reached"`
 	} `json:"meta"`
-	Records []struct {
+	SubdomainCount int `json:"subdomain_count"`
+	Records        []struct {
 		Hostname string `json:"hostname"`
 	} `json:"records"`
 	Subdomains []string `json:"subdomains"`
@@ -165,6 +167,16 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 				if maxResults > 0 && stats.Results >= maxResults {
 					return
 				}
+			}
+
+			// The plan caps the subdomains endpoint and says so. Report the cap
+			// rather than presenting a truncated list as complete.
+			if securityTrailsResponse.Meta.LimitReached {
+				results <- subscraping.Result{
+					Source: s.Name(), Type: subscraping.Error,
+					Error: fmt.Errorf("results truncated at %d of %d subdomains by the plan limit", len(securityTrailsResponse.Subdomains), securityTrailsResponse.SubdomainCount),
+				}
+				stats.Errors++
 			}
 
 			scrollId = securityTrailsResponse.Meta.ScrollID
