@@ -228,11 +228,6 @@ func ParseOptions() *Options {
 
 // loadProvidersFrom runs the app with source config
 func (options *Options) loadProvidersFrom(location string) map[string][]string {
-	// todo: move elsewhere
-	if len(options.Resolvers) == 0 {
-		options.Resolvers = resolve.DefaultResolvers
-	}
-
 	// We skip bailing out if file doesn't exist because we'll create it
 	// at the end of options parsing from default via goflags.
 	keys, err := loadProviderConfig(location)

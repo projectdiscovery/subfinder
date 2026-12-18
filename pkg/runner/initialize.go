@@ -55,7 +55,8 @@ func (r *Runner) initializeResolver() error {
 
 	if len(r.options.Resolvers) > 0 {
 		resolvers = append(resolvers, r.options.Resolvers...)
-	} else {
+	}
+	if len(resolvers) == 0 {
 		resolvers = append(resolvers, resolve.DefaultResolvers...)
 	}
 
@@ -70,7 +71,7 @@ func (r *Runner) initializeResolver() error {
 	var err error
 	r.resolverClient.DNSClient, err = resolve.NewDNSClient(dnsx.Options{BaseResolvers: resolvers, MaxRetries: 5})
 	if err != nil {
-		return nil
+		return err
 	}
 
 	return nil
