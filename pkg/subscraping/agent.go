@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/corpix/uarand"
@@ -216,6 +217,7 @@ func httpRequestWrapper(client *http.Client, request *http.Request, maxResponseB
 }
 
 func redactURLString(rawURL string, redactURL []func(string) string) string {
+	rawURL = redactQueryCredentials(rawURL)
 	for _, redact := range redactURL {
 		if redact != nil {
 			rawURL = redact(rawURL)
@@ -225,7 +227,7 @@ func redactURLString(rawURL string, redactURL []func(string) string) string {
 }
 
 func redactHTTPError(err error, redactURL []func(string) string) error {
-	if err == nil || len(redactURL) == 0 {
+	if err == nil {
 		return err
 	}
 	var urlErr *url.Error
@@ -235,6 +237,58 @@ func redactHTTPError(err error, redactURL []func(string) string) error {
 		return &redacted
 	}
 	return err
+}
+
+// credentialQueryParams are the query parameters that sources use to send an
+// API key or token. Names are compared without regard to case.
+var credentialQueryParams = map[string]struct{}{
+	"key":          {},
+	"apikey":       {},
+	"api_key":      {},
+	"api-key":      {},
+	"token":        {},
+	"access_token": {},
+	"secret":       {},
+	"password":     {},
+}
+
+// redactQueryCredentials masks the value of every credential query parameter,
+// so the URL of a failed request can be logged and returned in an error
+// without the key. The rest of the URL, including the order of the other
+// parameters, is left as it is.
+func redactQueryCredentials(rawURL string) string {
+	base, query, ok := strings.Cut(rawURL, "?")
+	if !ok || query == "" {
+		return rawURL
+	}
+	query, fragment, hasFragment := strings.Cut(query, "#")
+
+	params := strings.Split(query, "&")
+	changed := false
+	for i, param := range params {
+		name, _, hasValue := strings.Cut(param, "=")
+		if !hasValue {
+			continue
+		}
+		decoded, err := url.QueryUnescape(name)
+		if err != nil {
+			decoded = name
+		}
+		if _, sensitive := credentialQueryParams[strings.ToLower(decoded)]; !sensitive {
+			continue
+		}
+		params[i] = name + "=redacted"
+		changed = true
+	}
+	if !changed {
+		return rawURL
+	}
+
+	redacted := base + "?" + strings.Join(params, "&")
+	if hasFragment {
+		redacted += "#" + fragment
+	}
+	return redacted
 }
 
 type errReader struct {

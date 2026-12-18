@@ -1,0 +1,145 @@
+package subscraping
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"testing"
+
+	"github.com/projectdiscovery/gologger/levels"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const testAPIKey = "s3cr3t-k3y-value"
+
+func TestRedactQueryCredentials(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "whoisxmlapi apiKey",
+			in:   "https://subdomains.whoisxmlapi.com/api/v1?apiKey=" + testAPIKey + "&domainName=example.com",
+			want: "https://subdomains.whoisxmlapi.com/api/v1?apiKey=redacted&domainName=example.com",
+		},
+		{
+			name: "key after other parameters",
+			in:   "https://api.shodan.io/dns/domain/example.com?key=" + testAPIKey + "&page=2",
+			want: "https://api.shodan.io/dns/domain/example.com?key=redacted&page=2",
+		},
+		{
+			name: "lowercase apikey",
+			in:   "https://api.hackertarget.com/hostsearch/?q=example.com&apikey=" + testAPIKey,
+			want: "https://api.hackertarget.com/hostsearch/?q=example.com&apikey=redacted",
+		},
+		{
+			name: "fofa keeps email and query order",
+			in:   "https://fofa.info/api/v1/search/all?full=true&email=a@b.c&key=" + testAPIKey + "&qbase64=ZG9tYWlu",
+			want: "https://fofa.info/api/v1/search/all?full=true&email=a@b.c&key=redacted&qbase64=ZG9tYWlu",
+		},
+		{
+			name: "escaped parameter name",
+			in:   "https://example.com/api?api%5Fkey=" + testAPIKey,
+			want: "https://example.com/api?api%5Fkey=redacted",
+		},
+		{
+			name: "token and fragment",
+			in:   "https://example.com/api?token=" + testAPIKey + "#part",
+			want: "https://example.com/api?token=redacted#part",
+		},
+		{
+			name: "no credentials",
+			in:   "https://crt.sh/?q=%25.example.com&output=json",
+			want: "https://crt.sh/?q=%25.example.com&output=json",
+		},
+		{
+			name: "no query",
+			in:   "https://example.com/api/v1/example.com",
+			want: "https://example.com/api/v1/example.com",
+		},
+		{
+			name: "parameter that only ends in key",
+			in:   "https://example.com/api?sortkey=name",
+			want: "https://example.com/api?sortkey=name",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, redactQueryCredentials(tt.in))
+		})
+	}
+}
+
+// TestHTTPRequestWrapper_RedactsKeyOnFailedRequest covers the case in the
+// issue: a source that sends its key in the query string gets a non-200
+// response, and neither the error nor the debug line may contain the key.
+func TestHTTPRequestWrapper_RedactsKeyOnFailedRequest(t *testing.T) {
+	logs := setTestLogLevel(t, levels.LevelDebug)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"error":"forbidden"}`)
+	}))
+	defer server.Close()
+
+	session, ctx := newConnectionTestSession(t)
+	resp, err := session.SimpleGet(ctx, server.URL+"/api/v1?apiKey="+testAPIKey+"&domainName=example.com")
+	require.NotNil(t, resp)
+	defer session.DiscardHTTPResponse(resp)
+
+	var statusErr *StatusCodeError
+	require.ErrorAs(t, err, &statusErr)
+	assert.NotContains(t, err.Error(), testAPIKey)
+	assert.Contains(t, err.Error(), "apiKey=redacted&domainName=example.com")
+	assert.NotContains(t, logs.combined(), testAPIKey)
+	assert.Contains(t, logs.combined(), "apiKey=redacted")
+}
+
+// TestHTTPRequestWrapper_RedactsKeyOnTransportError checks the error returned
+// when the request never gets a response, which also carries the URL.
+func TestHTTPRequestWrapper_RedactsKeyOnTransportError(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("connection refused")
+	})}
+	req, err := http.NewRequest(http.MethodGet, "https://api.c99.nl/subdomainfinder?key="+testAPIKey+"&domain=example.com&json", nil)
+	require.NoError(t, err)
+
+	_, err = httpRequestWrapper(client, req, 0)
+	require.Error(t, err)
+
+	var urlErr *url.Error
+	require.ErrorAs(t, err, &urlErr)
+	assert.NotContains(t, err.Error(), testAPIKey)
+	assert.Contains(t, urlErr.URL, "key=redacted&domain=example.com&json")
+}
+
+// TestHTTPRequestWrapper_SourceRedactorStillRuns keeps the per-source hook
+// working on top of the default redaction.
+func TestHTTPRequestWrapper_SourceRedactorStillRuns(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+
+	req, err := http.NewRequest(http.MethodGet, server.URL+"/v1/user/"+testAPIKey+"?key="+testAPIKey, nil)
+	require.NoError(t, err)
+
+	maskPath := func(raw string) string {
+		u, parseErr := url.Parse(raw)
+		if parseErr != nil {
+			return raw
+		}
+		u.Path = "/v1/user/redacted"
+		return u.String()
+	}
+	resp, err := httpRequestWrapper(server.Client(), req, 0, maskPath)
+	require.NotNil(t, resp)
+	defer func() { _ = resp.Body.Close() }()
+
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), testAPIKey)
+	assert.Contains(t, err.Error(), "/v1/user/redacted?key=redacted")
+}
