@@ -178,3 +178,52 @@ func TestGitlabDiscardsBodyOn404(t *testing.T) {
 	}
 	require.True(t, notFoundBody.closed.Load(), "404 response body must be closed to avoid leaking connections")
 }
+
+func TestGitlabReturnsStatusCodeErrorOnSearchFailure(t *testing.T) {
+	tests := []struct {
+		name       string
+		statusCode int
+		body       string
+	}{
+		{name: "unauthorized json object", statusCode: http.StatusUnauthorized, body: `{"message":"401 Unauthorized"}`},
+		{name: "server error empty array", statusCode: http.StatusInternalServerError, body: `[]`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			errBody := &trackingCloser{Reader: strings.NewReader(tt.body)}
+			transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: tt.statusCode,
+					Body:       errBody,
+					Header:     http.Header{},
+					Request:    req,
+				}, nil
+			})
+			extractor, err := subscraping.NewSubdomainExtractor("example.com")
+			require.NoError(t, err)
+			session := &subscraping.Session{
+				Client:         &http.Client{Transport: transport},
+				RequestLimiter: immediateLimiter{},
+				Extractor:      extractor,
+			}
+
+			source := &Source{}
+			source.AddApiKeys([]string{"token"})
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			ctx = context.WithValue(ctx, subscraping.CtxSourceArg, source.Name())
+
+			var gotErr error
+			for result := range source.Run(ctx, "example.com", session) {
+				if result.Type == subscraping.Error {
+					gotErr = result.Error
+				}
+			}
+			var statusErr *subscraping.StatusCodeError
+			require.ErrorAs(t, gotErr, &statusErr)
+			require.Equal(t, tt.statusCode, statusErr.StatusCode)
+			require.True(t, errBody.closed.Load(), "error response body must be closed")
+		})
+	}
+}
