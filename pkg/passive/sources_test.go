@@ -64,6 +64,7 @@ var (
 		"thc",
 		"urlscan",
 		"validin",
+		"vantaprism",
 		"subdomaincenter",
 	}
 

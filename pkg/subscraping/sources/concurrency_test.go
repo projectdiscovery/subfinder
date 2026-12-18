@@ -63,6 +63,7 @@ import (
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/threatbook"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/urlscan"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/validin"
+	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/vantaprism"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/virustotal"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/waybackarchive"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/whoisfreaks" //nolint:depguard // no depguard config: only the standard library is allowed
@@ -171,6 +172,7 @@ func TestSourceConcurrentResults(t *testing.T) {
 		{&sitedossier.Source{}, "one.example.com two.example.com three.example.com", 1, false},
 		{&urlscan.Source{}, `{"results":[{"task":{"domain":"one.example.com"}},{"task":{"domain":"two.example.com"}},{"task":{"domain":"three.example.com"}}]}`, 1, true},
 		{&validin.Source{}, `{"records":{"subdomains":[{"value":"one.example.com"},{"value":"two.example.com"},{"value":"three.example.com"}]}}`, 1, true},
+		{&vantaprism.Source{}, `{"data":{"subdomains":["one.example.com","two.example.com","three.example.com"]}}`, 1, true},
 		{&virustotal.Source{}, `{"data":[{"id":"one.example.com"},{"id":"two.example.com"},{"id":"three.example.com"}]}`, 1, true},
 		{&whoisfreaks.Source{}, `{"total_pages":1,"subdomains":[{"subdomain":"one.example.com"},` +
 			`{"subdomain":"two.example.com"},{"subdomain":"three.example.com"}]}`, 1, true},
@@ -470,6 +472,7 @@ func concurrencySources() []subscraping.Source {
 		&threatbook.Source{},
 		&urlscan.Source{},
 		&validin.Source{},
+		&vantaprism.Source{},
 		&virustotal.Source{},
 		&waybackarchive.Source{},
 		&whoisfreaks.Source{},

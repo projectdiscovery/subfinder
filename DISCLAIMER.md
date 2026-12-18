@@ -11,6 +11,7 @@ Subfinder leverages multiple open APIs, it is developed for individuals to help 
 - Hexawatch: https://hexawatch.eu/
 - Alienvault: https://www.alienvault.com/terms/website-terms-of-use07may2018
 - Subdomain Center: https://www.subdomain.center/
+- VantaPrism: https://docs.vantaprism.io/free-osint-api/responsible-use
 
 ---
 
