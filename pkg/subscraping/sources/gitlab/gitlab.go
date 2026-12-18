@@ -94,7 +94,7 @@ func (s *Source) enumerate(ctx context.Context, searchURL string, domainRegexp *
 		run.requests.Add(1)
 		return session.Get(ctx, searchURL, "", map[string]string{"PRIVATE-TOKEN": key})
 	})
-	if err != nil && resp == nil {
+	if err != nil {
 		results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
 		run.errors.Add(1)
 		session.DiscardHTTPResponse(resp)
