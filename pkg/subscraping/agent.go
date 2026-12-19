@@ -323,6 +323,11 @@ func redactErrorText(err error, secrets []string, redactURL []func(string) strin
 	}
 	msg := err.Error()
 	redactedMsg := msg
+	// A wrapped error can repeat the query in another spelling, for example
+	// with its own percent escapes, so also redact any URL quoted in the text.
+	redactedMsg = embeddedURLPattern.ReplaceAllStringFunc(redactedMsg, func(embedded string) string {
+		return redactURLString(embedded, redactURL)
+	})
 	if len(secrets) > 0 {
 		// One pass over the message: text that a replacement inserts is never
 		// scanned again, so the message cannot grow by feeding on itself.
@@ -332,11 +337,6 @@ func redactErrorText(err error, secrets []string, redactURL []func(string) strin
 		}
 		redactedMsg = strings.NewReplacer(pairs...).Replace(redactedMsg)
 	}
-	// A wrapped error can repeat the query in another spelling, for example
-	// with its own percent escapes, so also redact any URL quoted in the text.
-	redactedMsg = embeddedURLPattern.ReplaceAllStringFunc(redactedMsg, func(embedded string) string {
-		return redactURLString(embedded, redactURL)
-	})
 	if redactedMsg == msg {
 		return err
 	}
@@ -351,6 +351,12 @@ type redactedError struct {
 func (e *redactedError) Error() string { return e.msg }
 
 func (e *redactedError) Unwrap() error { return e.err }
+
+// Temporary lets url.Error.Temporary see through the redaction.
+func (e *redactedError) Temporary() bool {
+	var temporary interface{ Temporary() bool }
+	return errors.As(e.err, &temporary) && temporary.Temporary()
+}
 
 // Timeout lets url.Error.Timeout see through the redaction.
 func (e *redactedError) Timeout() bool {

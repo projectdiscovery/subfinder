@@ -312,3 +312,27 @@ func TestHTTPRequestWrapper_RedactsCanonicalEscapedKey(t *testing.T) {
 	assert.NotContains(t, err.Error(), "s3cret%2Fkey")
 	assert.NotContains(t, err.Error(), "s3cret/key")
 }
+
+type temporaryError struct{ msg string }
+
+func (e temporaryError) Error() string { return e.msg }
+
+func (e temporaryError) Temporary() bool { return true }
+
+// TestHTTPRequestWrapper_WrappedErrorKeepsTemporary makes sure redacting the
+// message does not hide that the error was temporary.
+func TestHTTPRequestWrapper_WrappedErrorKeepsTemporary(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return nil, temporaryError{msg: "temporary failure calling " + req.URL.String()}
+	})}
+	req, err := http.NewRequest(http.MethodGet, "https://example.test/api?key="+testAPIKey, nil)
+	require.NoError(t, err)
+
+	_, err = httpRequestWrapper(client, req, 0)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), testAPIKey)
+
+	var urlErr *url.Error
+	require.ErrorAs(t, err, &urlErr)
+	assert.True(t, urlErr.Temporary()) //nolint:staticcheck // Temporary is deprecated but still forwarded
+}
