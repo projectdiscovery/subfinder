@@ -10,6 +10,9 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/corpix/uarand"
@@ -108,9 +111,14 @@ func (s *Session) SimplePost(ctx context.Context, postURL, contentType string, b
 
 // HTTPRequest makes any HTTP request to a URL with extended parameters
 func (s *Session) HTTPRequest(ctx context.Context, method, requestURL, cookies string, headers map[string]string, body io.Reader, basicAuth BasicAuth) (*http.Response, error) {
+	var redactURL func(string) string
+	if redact, ok := ctx.Value(CtxRedactURLArg).(func(string) string); ok {
+		redactURL = redact
+	}
+
 	req, err := http.NewRequestWithContext(ctx, method, requestURL, body)
 	if err != nil {
-		return nil, err
+		return nil, redactHTTPError(err, []func(string) string{redactURL})
 	}
 
 	req.Header.Set("User-Agent", uarand.GetRandom())
@@ -140,11 +148,6 @@ func (s *Session) HTTPRequest(ctx context.Context, method, requestURL, cookies s
 
 	if mrlErr != nil {
 		return nil, mrlErr
-	}
-
-	var redactURL func(string) string
-	if redact, ok := ctx.Value(CtxRedactURLArg).(func(string) string); ok {
-		redactURL = redact
 	}
 
 	return httpRequestWrapper(s.Client, req, s.MaxResponseBodySize, redactURL)
@@ -216,6 +219,7 @@ func httpRequestWrapper(client *http.Client, request *http.Request, maxResponseB
 }
 
 func redactURLString(rawURL string, redactURL []func(string) string) string {
+	rawURL = redactQueryCredentials(rawURL)
 	for _, redact := range redactURL {
 		if redact != nil {
 			rawURL = redact(rawURL)
@@ -225,16 +229,218 @@ func redactURLString(rawURL string, redactURL []func(string) string) string {
 }
 
 func redactHTTPError(err error, redactURL []func(string) string) error {
-	if err == nil || len(redactURL) == 0 {
+	if err == nil {
 		return err
 	}
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
 		redacted := *urlErr
-		redacted.URL = redactURLString(redacted.URL, redactURL)
+		redacted.URL = redactURLString(urlErr.URL, redactURL)
+		redacted.Err = redactErrorText(urlErr.Err, secretQueryValues(urlErr.URL, redacted.URL), redactURL)
 		return &redacted
 	}
 	return err
+}
+
+// secretQueryValues returns the original values of the query parameters that
+// redaction masked, so the same values can be masked wherever else they show
+// up, such as in the text of a wrapped error. Only a parameter that the
+// redacted URL shows as name=redacted counts. A pair that a source redactor
+// merely dropped while re-encoding the query is not a secret, and treating it
+// as one would mask unrelated text. The query is split the same way
+// redactQueryCredentials splits it, so values that url.ParseQuery rejects are
+// still found. Each value appears once, longest first, ready for a single
+// replacement pass.
+func secretQueryValues(original, redacted string) []string {
+	masked := make(map[string]struct{})
+	for _, param := range rawQueryParams(redacted) {
+		name, value, _ := strings.Cut(param, "=")
+		if value == "redacted" {
+			masked[queryParamName(name)] = struct{}{}
+		}
+	}
+	if len(masked) == 0 {
+		return nil
+	}
+
+	seen := make(map[string]struct{})
+	var secrets []string
+	add := func(secret string) {
+		if secret == "" || secret == "redacted" {
+			return
+		}
+		if _, dup := seen[secret]; dup {
+			return
+		}
+		seen[secret] = struct{}{}
+		secrets = append(secrets, secret)
+	}
+	for _, param := range rawQueryParams(original) {
+		name, value, _ := strings.Cut(param, "=")
+		if _, isMasked := masked[queryParamName(name)]; !isMasked {
+			continue
+		}
+		add(value)
+		if decoded, err := url.QueryUnescape(value); err == nil {
+			add(decoded)
+			add(url.QueryEscape(decoded))
+		}
+	}
+	sort.SliceStable(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	return secrets
+}
+
+// queryParamName returns the decoded, lowercased name of a raw query
+// parameter, so the same parameter matches however it was spelled.
+func queryParamName(name string) string {
+	if decoded, err := url.QueryUnescape(name); err == nil {
+		name = decoded
+	}
+	return strings.ToLower(name)
+}
+
+// rawQueryParams returns the name=value pairs of the query in rawURL as they
+// are written, without decoding them.
+func rawQueryParams(rawURL string) []string {
+	rawURL, _, _ = strings.Cut(rawURL, "#")
+	_, query, ok := strings.Cut(rawURL, "?")
+	if !ok || query == "" {
+		return nil
+	}
+	return strings.Split(query, "&")
+}
+
+// embeddedURLPattern matches URL-like text with a query inside an error
+// message, such as the Location header that a failed redirect quotes.
+var embeddedURLPattern = regexp.MustCompile(`[^\s"'<>]*\?[^\s"'<>]*`)
+
+// redactErrorText masks every secret in the message of err. The original error
+// stays reachable through Unwrap, so checks such as errors.Is and timeouts
+// keep working.
+func redactErrorText(err error, secrets []string, redactURL []func(string) string) error {
+	if err == nil {
+		return err
+	}
+	msg := err.Error()
+	redactedMsg := msg
+	// A wrapped error can repeat the query in another spelling, for example
+	// with its own percent escapes, so also redact any URL quoted in the text.
+	redactedMsg = embeddedURLPattern.ReplaceAllStringFunc(redactedMsg, func(embedded string) string {
+		return redactURLString(embedded, redactURL)
+	})
+	if len(secrets) > 0 {
+		// One pass over the message: text that a replacement inserts is never
+		// scanned again, so the message cannot grow by feeding on itself.
+		pairs := make([]string, 0, 2*len(secrets))
+		for _, secret := range secrets {
+			pairs = append(pairs, secret, "redacted")
+		}
+		redactedMsg = strings.NewReplacer(pairs...).Replace(redactedMsg)
+	}
+	if redactedMsg == msg {
+		return err
+	}
+	return &redactedError{msg: redactedMsg, err: err}
+}
+
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+
+func (e *redactedError) Unwrap() error { return e.err }
+
+// Temporary lets url.Error.Temporary see through the redaction.
+func (e *redactedError) Temporary() bool {
+	var temporary interface{ Temporary() bool }
+	return errors.As(e.err, &temporary) && temporary.Temporary()
+}
+
+// Timeout lets url.Error.Timeout see through the redaction.
+func (e *redactedError) Timeout() bool {
+	var timeout interface{ Timeout() bool }
+	return errors.As(e.err, &timeout) && timeout.Timeout()
+}
+
+// credentialQueryParams are the query parameters that sources use to send an
+// API key or token. Names are compared without regard to case.
+var credentialQueryParams = map[string]struct{}{
+	"key":          {},
+	"apikey":       {},
+	"api_key":      {},
+	"api-key":      {},
+	"token":        {},
+	"access_token": {},
+	"secret":       {},
+	"password":     {},
+}
+
+// redactQueryCredentials masks the value of every credential query parameter,
+// so the URL of a failed request can be logged and returned in an error
+// without the key. The rest of the URL, including the order of the other
+// parameters, is left as it is.
+func redactQueryCredentials(rawURL string) string {
+	return redactQueryParams(rawURL, func(name string) bool {
+		_, sensitive := credentialQueryParams[name]
+		return sensitive
+	})
+}
+
+// RedactQueryParam masks the value of each named query parameter in rawURL.
+// Names are compared without regard to case. It works on the raw text, so it
+// still masks the value when the URL does not parse or the value holds
+// characters that url.ParseQuery rejects. Sources that send their key under a
+// name outside the shared list can register it through CtxRedactURLArg.
+func RedactQueryParam(rawURL string, names ...string) string {
+	return redactQueryParams(rawURL, func(name string) bool {
+		for _, candidate := range names {
+			if strings.EqualFold(name, candidate) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// redactQueryParams masks the value of every query parameter whose decoded,
+// lowercased name sensitive reports as a credential.
+func redactQueryParams(rawURL string, sensitive func(name string) bool) string {
+	// The fragment comes last and may itself contain a "?", so split it off
+	// before looking for the query.
+	withoutFragment, fragment, hasFragment := strings.Cut(rawURL, "#")
+	base, query, ok := strings.Cut(withoutFragment, "?")
+	if !ok || query == "" {
+		return rawURL
+	}
+
+	params := strings.Split(query, "&")
+	changed := false
+	for i, param := range params {
+		name, _, hasValue := strings.Cut(param, "=")
+		if !hasValue {
+			continue
+		}
+		decoded, err := url.QueryUnescape(name)
+		if err != nil {
+			decoded = name
+		}
+		if !sensitive(strings.ToLower(decoded)) {
+			continue
+		}
+		params[i] = name + "=redacted"
+		changed = true
+	}
+	if !changed {
+		return rawURL
+	}
+
+	redacted := base + "?" + strings.Join(params, "&")
+	if hasFragment {
+		redacted += "#" + fragment
+	}
+	return redacted
 }
 
 type errReader struct {
