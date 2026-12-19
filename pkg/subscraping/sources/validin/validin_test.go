@@ -75,3 +75,26 @@ func TestValidinReportsAPIError(t *testing.T) {
 	require.Len(t, results, 1)
 	require.Equal(t, subscraping.Error, results[0].Type)
 }
+
+func respond(body string) roundTripFunc {
+	return func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: req}, nil
+	}
+}
+
+func TestValidinReportsPlanLimit(t *testing.T) {
+	results := run(t, 0, respond(`{"records":{"subdomains":[{"value":"a.example.com"}]},"records_returned":1,"limited":true}`))
+
+	require.Len(t, results, 2)
+	require.Equal(t, subscraping.Subdomain, results[0].Type)
+	require.Equal(t, subscraping.Error, results[1].Type)
+	require.EqualError(t, results[1].Error, "results truncated at 1 subdomains by the plan limit, more exist")
+}
+
+// A list cut short by -max-results is the user's own limit, not the plan's.
+func TestValidinDoesNotReportMaxResultsAsPlanLimit(t *testing.T) {
+	results := run(t, 1, respond(`{"records":{"subdomains":[{"value":"a.example.com"}]},"records_returned":1,"limited":true}`))
+
+	require.Len(t, results, 1)
+	require.Equal(t, subscraping.Subdomain, results[0].Type)
+}

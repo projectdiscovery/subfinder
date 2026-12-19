@@ -40,6 +40,7 @@ import (
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/github"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/gitlab"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/hackertarget"
+	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/hexawatch" //nolint:depguard // no depguard config exists, so every non-standard import is flagged.
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/hudsonrock"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/intelx"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/leakix"
@@ -63,8 +64,10 @@ import (
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/threatbook"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/urlscan"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/validin"
+	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/vantaprism"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/virustotal"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/waybackarchive"
+	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/whoisfreaks" //nolint:depguard // no depguard config: only the standard library is allowed
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/whoisxmlapi"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/windvane"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/zoomeyeapi"
@@ -159,12 +162,21 @@ func TestSourceConcurrentResults(t *testing.T) {
 		{&censys.Source{}, `{"result":{"hits":[{"certificate_v1":{"resource":{"names":["one.example.com","two.example.com","three.example.com"]}}}]}}`, 1, true},
 		{&crtname.Source{}, "one.example.com\ntwo.example.com\nthree.example.com\n", 1, true},
 		{&driftnet.Source{}, `{"summary":{"values":{"one.example.com":1,"two.example.com":1,"three.example.com":1}}}`, 4, false},
+		{
+			&hexawatch.Source{},
+			`{"hits":[{"san":"one.example.com"},{"san":"two.example.com"},{"san":"three.example.com"}],"next_cursor":""}`,
+			1,
+			true,
+		},
 		{&merklemap.Source{}, `{"count":3,"results":[{"hostname":"one.example.com"},{"hostname":"two.example.com"},{"hostname":"three.example.com"}]}`, 1, true},
 		{&shodan.Source{}, `{"domain":"example.com","subdomains":["one","two","three"]}`, 1, true},
 		{&sitedossier.Source{}, "one.example.com two.example.com three.example.com", 1, false},
 		{&urlscan.Source{}, `{"results":[{"task":{"domain":"one.example.com"}},{"task":{"domain":"two.example.com"}},{"task":{"domain":"three.example.com"}}]}`, 1, true},
 		{&validin.Source{}, `{"records":{"subdomains":[{"value":"one.example.com"},{"value":"two.example.com"},{"value":"three.example.com"}]}}`, 1, true},
+		{&vantaprism.Source{}, `{"data":{"subdomains":["one.example.com","two.example.com","three.example.com"]}}`, 1, true},
 		{&virustotal.Source{}, `{"data":[{"id":"one.example.com"},{"id":"two.example.com"},{"id":"three.example.com"}]}`, 1, true},
+		{&whoisfreaks.Source{}, `{"total_pages":1,"subdomains":[{"subdomain":"one.example.com"},` +
+			`{"subdomain":"two.example.com"},{"subdomain":"three.example.com"}]}`, 1, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.source.Name(), func(t *testing.T) {
@@ -438,6 +450,7 @@ func concurrencySources() []subscraping.Source {
 		&github.Source{},
 		&gitlab.Source{},
 		&hackertarget.Source{},
+		&hexawatch.Source{},
 		&hudsonrock.Source{},
 		&intelx.Source{},
 		&leakix.Source{},
@@ -461,8 +474,10 @@ func concurrencySources() []subscraping.Source {
 		&threatbook.Source{},
 		&urlscan.Source{},
 		&validin.Source{},
+		&vantaprism.Source{},
 		&virustotal.Source{},
 		&waybackarchive.Source{},
+		&whoisfreaks.Source{},
 		&whoisxmlapi.Source{},
 		&windvane.Source{},
 		&zoomeyeapi.Source{},

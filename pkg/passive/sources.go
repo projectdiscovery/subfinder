@@ -35,6 +35,7 @@ import (
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/fullhunt"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/github"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/hackertarget"
+	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/hexawatch" //nolint:depguard // no depguard config exists, so every non-standard import is flagged.
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/hudsonrock"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/intelx"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/leakix"
@@ -57,8 +58,10 @@ import (
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/threatbook"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/urlscan"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/validin"
+	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/vantaprism"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/virustotal"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/waybackarchive"
+	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/whoisfreaks" //nolint:depguard // no depguard config: only the standard library is allowed
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/whoisxmlapi"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/windvane"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/zoomeyeapi"
@@ -67,7 +70,7 @@ import (
 
 var AllSources = newSources()
 
-func newSources() [51]subscraping.Source {
+func newSources() [54]subscraping.Source {
 	return [...]subscraping.Source{
 		&alienvault.Source{},
 		&anubis.Source{},
@@ -93,6 +96,7 @@ func newSources() [51]subscraping.Source {
 		&fullhunt.Source{},
 		&github.Source{},
 		&hackertarget.Source{},
+		&hexawatch.Source{},
 		&hudsonrock.Source{},
 		&intelx.Source{},
 		&leakix.Source{},
@@ -116,8 +120,10 @@ func newSources() [51]subscraping.Source {
 		&threatbook.Source{},
 		&urlscan.Source{},
 		&validin.Source{},
+		&vantaprism.Source{},
 		&virustotal.Source{},
 		&waybackarchive.Source{},
+		&whoisfreaks.Source{},
 		&whoisxmlapi.Source{},
 		&windvane.Source{},
 		&zoomeyeapi.Source{},
