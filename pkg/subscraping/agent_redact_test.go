@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/gologger/levels"
@@ -259,4 +260,55 @@ func TestRedactQueryParam(t *testing.T) {
 	assert.Equal(t, "https://example.test/?K=redacted&id=1", RedactQueryParam("https://example.test/?K="+testAPIKey+"&id=1", "k"))
 	assert.Equal(t, "https://%zz/?k=redacted", RedactQueryParam("https://%zz/?k="+testAPIKey, "k"))
 	assert.Equal(t, "https://example.test/?key="+testAPIKey, RedactQueryParam("https://example.test/?key="+testAPIKey, "k"))
+}
+
+// TestHTTPRequestWrapper_WrappedErrorStaysBounded covers a redirect whose
+// Location carries the key plus many malformed pairs. A source redactor that
+// re-encodes the query drops those pairs, and the error text must not grow
+// from masking them.
+func TestHTTPRequestWrapper_WrappedErrorStaysBounded(t *testing.T) {
+	rawURL := "https://example.test/v1/whois?apiKey=" + testAPIKey + strings.Repeat("&%zz=e", 20)
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("unsupported protocol scheme %q for %s", "ftp", rawURL)
+	})}
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	require.NoError(t, err)
+
+	// Re-encodes the query like the WhoisFreaks redactor does, which drops
+	// pairs with a malformed name.
+	reencode := func(raw string) string {
+		u, parseErr := url.Parse(raw)
+		if parseErr != nil {
+			return raw
+		}
+		query := u.Query()
+		if !query.Has("apiKey") {
+			return raw
+		}
+		query.Set("apiKey", "redacted")
+		u.RawQuery = query.Encode()
+		return u.String()
+	}
+
+	_, err = httpRequestWrapper(client, req, 0, reencode)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), testAPIKey)
+	assert.Contains(t, err.Error(), "apiKey=redacted")
+	assert.Less(t, len(err.Error()), 4*len(rawURL)+200, "error text grew: %d bytes", len(err.Error()))
+}
+
+// TestHTTPRequestWrapper_RedactsCanonicalEscapedKey covers a wrapped error
+// that repeats the key in its canonical escaped spelling with no query
+// around it.
+func TestHTTPRequestWrapper_RedactsCanonicalEscapedKey(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("failed to parse Location header %q", "/%zz/s3cret%2Fkey")
+	})}
+	req, err := http.NewRequest(http.MethodGet, "https://example.test/api?apiKey=s3cr%65t%2fkey", nil)
+	require.NoError(t, err)
+
+	_, err = httpRequestWrapper(client, req, 0)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "s3cret%2Fkey")
+	assert.NotContains(t, err.Error(), "s3cret/key")
 }

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -241,31 +242,61 @@ func redactHTTPError(err error, redactURL []func(string) string) error {
 	return err
 }
 
-// secretQueryValues returns the query values that redaction changed between
-// the original and the redacted URL, so the same values can be masked
-// wherever else they show up, such as in the text of a wrapped error. The
-// query is split the same way redactQueryCredentials splits it, so values
-// that url.ParseQuery rejects are still found.
+// secretQueryValues returns the original values of the query parameters that
+// redaction masked, so the same values can be masked wherever else they show
+// up, such as in the text of a wrapped error. Only a parameter that the
+// redacted URL shows as name=redacted counts. A pair that a source redactor
+// merely dropped while re-encoding the query is not a secret, and treating it
+// as one would mask unrelated text. The query is split the same way
+// redactQueryCredentials splits it, so values that url.ParseQuery rejects are
+// still found. Each value appears once, longest first, ready for a single
+// replacement pass.
 func secretQueryValues(original, redacted string) []string {
-	kept := make(map[string]struct{})
+	masked := make(map[string]struct{})
 	for _, param := range rawQueryParams(redacted) {
-		kept[param] = struct{}{}
+		name, value, _ := strings.Cut(param, "=")
+		if value == "redacted" {
+			masked[queryParamName(name)] = struct{}{}
+		}
 	}
+	if len(masked) == 0 {
+		return nil
+	}
+
+	seen := make(map[string]struct{})
 	var secrets []string
+	add := func(secret string) {
+		if secret == "" || secret == "redacted" {
+			return
+		}
+		if _, dup := seen[secret]; dup {
+			return
+		}
+		seen[secret] = struct{}{}
+		secrets = append(secrets, secret)
+	}
 	for _, param := range rawQueryParams(original) {
-		if _, unchanged := kept[param]; unchanged {
+		name, value, _ := strings.Cut(param, "=")
+		if _, isMasked := masked[queryParamName(name)]; !isMasked {
 			continue
 		}
-		_, value, _ := strings.Cut(param, "=")
-		if value == "" || value == "redacted" {
-			continue
-		}
-		secrets = append(secrets, value)
-		if decoded, err := url.QueryUnescape(value); err == nil && decoded != value {
-			secrets = append(secrets, decoded)
+		add(value)
+		if decoded, err := url.QueryUnescape(value); err == nil {
+			add(decoded)
+			add(url.QueryEscape(decoded))
 		}
 	}
+	sort.SliceStable(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
 	return secrets
+}
+
+// queryParamName returns the decoded, lowercased name of a raw query
+// parameter, so the same parameter matches however it was spelled.
+func queryParamName(name string) string {
+	if decoded, err := url.QueryUnescape(name); err == nil {
+		name = decoded
+	}
+	return strings.ToLower(name)
 }
 
 // rawQueryParams returns the name=value pairs of the query in rawURL as they
@@ -292,8 +323,14 @@ func redactErrorText(err error, secrets []string, redactURL []func(string) strin
 	}
 	msg := err.Error()
 	redactedMsg := msg
-	for _, secret := range secrets {
-		redactedMsg = strings.ReplaceAll(redactedMsg, secret, "redacted")
+	if len(secrets) > 0 {
+		// One pass over the message: text that a replacement inserts is never
+		// scanned again, so the message cannot grow by feeding on itself.
+		pairs := make([]string, 0, 2*len(secrets))
+		for _, secret := range secrets {
+			pairs = append(pairs, secret, "redacted")
+		}
+		redactedMsg = strings.NewReplacer(pairs...).Replace(redactedMsg)
 	}
 	// A wrapped error can repeat the query in another spelling, for example
 	// with its own percent escapes, so also redact any URL quoted in the text.
