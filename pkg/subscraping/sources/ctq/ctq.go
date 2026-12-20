@@ -91,7 +91,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 		}
 
 		rc := s.newRangeClient(session, resolveBaseURL(), selectToken(apiKeys))
-		shard, err := rc.getShardTail(ctx, ri.shardPath, &stats)
+		shard, fromCache, finalURL, err := rc.getShardTail(ctx, ri.shardPath, &stats)
 		if err != nil {
 			results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
 			stats.Errors++
@@ -119,6 +119,9 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: fmt.Errorf("open parquet %s: %w", ri.shardPath, err)}
 			stats.Errors++
 			return
+		}
+		if !fromCache {
+			rc.cacheShard(ri.shardPath, shard, finalURL)
 		}
 
 		revCol := findColumnIndex(pf.Schema(), "rev_domain")
@@ -364,9 +367,13 @@ type rangeReaderAt struct {
 }
 
 func (ra *rangeReaderAt) prefetchChunk(offset, length int64) error {
-	if offset >= ra.tailStart && offset+length <= ra.totalSize {
+	if offset < 0 || length <= 0 || offset > ra.totalSize-length {
+		return fmt.Errorf("invalid column chunk range [%d, +%d) for size %d", offset, length, ra.totalSize)
+	}
+	if offset >= ra.tailStart && offset-ra.tailStart+length <= int64(len(ra.tailBuf)) {
+		start := offset - ra.tailStart
 		ra.chunkStart = offset
-		ra.chunkBuf = ra.tailBuf[offset-ra.tailStart : offset-ra.tailStart+length]
+		ra.chunkBuf = ra.tailBuf[start : start+length]
 		return nil
 	}
 	data, err := ra.rc.readRange(ra.ctx, ra.baseURL, ra.relPath, offset, length, ra.stats)
@@ -642,20 +649,40 @@ func (rc *rangeClient) storeCachedShard(key string, cs cachedShard) {
 	rc.source.shards[key] = cs
 }
 
-func (rc *rangeClient) getShardTail(ctx context.Context, relPath string, stats *subscraping.Statistics) (cachedShard, error) {
+func (rc *rangeClient) cacheShard(relPath string, cs cachedShard, finalURL string) {
+	key := cacheKey(rc.baseURL, relPath)
+	rc.storeCachedShard(key, cs)
+	if cs.pinnedBaseURL != rc.baseURL {
+		pinnedKey := cacheKey(cs.pinnedBaseURL, relPath)
+		rc.storeCachedShard(pinnedKey, cs)
+		rawURL := strings.TrimRight(rc.baseURL, "/") + "/" + strings.TrimLeft(relPath, "/")
+		if finalURL != "" && finalURL != rawURL {
+			rc.recordRedirect(pinnedKey, finalURL)
+		}
+	}
+}
+
+func (rc *rangeClient) getShardTail(ctx context.Context, relPath string, stats *subscraping.Statistics) (cachedShard, bool, string, error) {
 	key := cacheKey(rc.baseURL, relPath)
 	if cs, ok := rc.loadCachedShard(key); ok {
-		return cs, nil
+		return cs, true, "", nil
 	}
 
 	resp, commit, err := rc.doRangeRequest(ctx, rc.baseURL, relPath, fmt.Sprintf("bytes=-%d", footerPrefetchWindow), stats)
 	if err != nil {
-		return cachedShard{}, err
+		return cachedShard{}, false, "", err
 	}
-	defer rc.session.DiscardHTTPResponse(resp)
+	closeOnly := false
+	defer func() {
+		if closeOnly {
+			_ = resp.Body.Close()
+			return
+		}
+		rc.session.DiscardHTTPResponse(resp)
+	}()
 
 	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
-		return cachedShard{}, &subscraping.StatusCodeError{StatusCode: resp.StatusCode, URL: rc.baseURL + "/" + relPath}
+		return cachedShard{}, false, "", &subscraping.StatusCodeError{StatusCode: resp.StatusCode, URL: rc.baseURL + "/" + relPath}
 	}
 
 	maxRead := int64(footerPrefetchWindow)
@@ -664,17 +691,18 @@ func (rc *rangeClient) getShardTail(ctx context.Context, relPath string, stats *
 	}
 	body, err := readBounded(resp.Body, maxRead)
 	if err != nil {
-		return cachedShard{}, fmt.Errorf("read footer tail on %s: %w", relPath, err)
+		closeOnly = true
+		return cachedShard{}, false, "", fmt.Errorf("read footer tail on %s: %w", relPath, err)
 	}
 	if len(body) < 12 {
-		return cachedShard{}, fmt.Errorf("short parquet footer response (%d B) on %s", len(body), relPath)
+		return cachedShard{}, false, "", fmt.Errorf("short parquet footer response (%d B) on %s", len(body), relPath)
 	}
 
 	var totalSz, tailStart int64
 	if resp.StatusCode == http.StatusPartialContent {
 		start, end, total, ok := parseContentRange(resp.Header.Get("Content-Range"))
 		if !ok || end != total-1 || end-start+1 != int64(len(body)) {
-			return cachedShard{}, fmt.Errorf("invalid Content-Range %q on %s", resp.Header.Get("Content-Range"), relPath)
+			return cachedShard{}, false, "", fmt.Errorf("invalid Content-Range %q on %s", resp.Header.Get("Content-Range"), relPath)
 		}
 		totalSz = total
 		tailStart = start
@@ -683,25 +711,18 @@ func (rc *rangeClient) getShardTail(ctx context.Context, relPath string, stats *
 		tailStart = 0
 	}
 
-	pinnedBase := pinBaseURLToCommit(rc.baseURL, commit)
+	var finalURL string
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalURL = resp.Request.URL.String()
+	}
 	cs := cachedShard{
 		commit:        commit,
-		pinnedBaseURL: pinnedBase,
+		pinnedBaseURL: pinBaseURLToCommit(rc.baseURL, commit),
 		totalSize:     totalSz,
 		tailStart:     tailStart,
 		tailBuf:       body,
 	}
-	rc.storeCachedShard(key, cs)
-	if pinnedBase != rc.baseURL {
-		pinnedKey := cacheKey(pinnedBase, relPath)
-		rc.storeCachedShard(pinnedKey, cs)
-		rc.source.cacheMu.Lock()
-		if cr, ok := rc.source.redirects[key]; ok {
-			rc.source.redirects[pinnedKey] = cr
-		}
-		rc.source.cacheMu.Unlock()
-	}
-	return cs, nil
+	return cs, false, finalURL, nil
 }
 
 func (rc *rangeClient) readRange(ctx context.Context, baseURL, relPath string, offset, length int64, stats *subscraping.Statistics) ([]byte, error) {
@@ -714,7 +735,14 @@ func (rc *rangeClient) readRange(ctx context.Context, baseURL, relPath string, o
 	if err != nil {
 		return nil, err
 	}
-	defer rc.session.DiscardHTTPResponse(resp)
+	closeOnly := false
+	defer func() {
+		if closeOnly {
+			_ = resp.Body.Close()
+			return
+		}
+		rc.session.DiscardHTTPResponse(resp)
+	}()
 
 	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
 		return nil, &subscraping.StatusCodeError{StatusCode: resp.StatusCode, URL: baseURL + "/" + relPath}
@@ -722,10 +750,12 @@ func (rc *rangeClient) readRange(ctx context.Context, baseURL, relPath string, o
 
 	if resp.StatusCode == http.StatusOK {
 		if offset+length > maxFull200Bytes {
+			closeOnly = true
 			return nil, fmt.Errorf("server ignored Range header for %s (HTTP 200)", relPath)
 		}
 		all, err := readBounded(resp.Body, maxFull200Bytes)
 		if err != nil {
+			closeOnly = true
 			return nil, fmt.Errorf("server ignored Range header for %s: %w", relPath, err)
 		}
 		if offset+length > int64(len(all)) {
@@ -736,11 +766,13 @@ func (rc *rangeClient) readRange(ctx context.Context, baseURL, relPath string, o
 
 	start, end, total, ok := parseContentRange(resp.Header.Get("Content-Range"))
 	if !ok || start != offset || end != endWant || end >= total {
+		closeOnly = true
 		return nil, fmt.Errorf("unexpected Content-Range %q for range %d-%d on %s", resp.Header.Get("Content-Range"), offset, endWant, relPath)
 	}
 
 	out := make([]byte, length)
 	if _, err := io.ReadFull(resp.Body, out); err != nil {
+		closeOnly = true
 		return nil, fmt.Errorf("short range read on %s: %w", relPath, err)
 	}
 	return out, nil
