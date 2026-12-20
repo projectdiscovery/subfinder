@@ -81,7 +81,6 @@ var (
 		"chinaz",
 		"crtname",
 		"crtsh",
-		"ctq",
 		"dnsdumpster",
 		"domainsproject",
 		"dnsrepo",

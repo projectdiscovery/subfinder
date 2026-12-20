@@ -1,12 +1,11 @@
-// Package ctq implements a passive subdomain enumeration source backed by the
-// open Certificate Transparency Parquet dataset (miniopendata/tls-ct) on Hugging Face,
-// using deterministic 256-shard routing, 1-RTT Parquet footer prefetching,
-// Zone-Map RowGroup pruning, and Late-Materialized HTTP Range reads.
+// Package ctq implements an opt-in passive source backed by the miniopendata/tls-ct
+// Certificate Transparency Parquet dataset on Hugging Face.
 package ctq
 
 import (
+	"bytes"
 	"context"
-	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,19 +17,26 @@ import (
 	"sync"
 	"time"
 
+	"github.com/parquet-go/parquet-go"
+	"github.com/parquet-go/parquet-go/format"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping"
 )
 
 const (
 	defaultHFMainResolveURL = "https://huggingface.co/datasets/miniopendata/tls-ct/resolve/main"
-	// 1.25 MiB covers ~939 KiB main data shard footers in a single RTT.
-	footerPrefetchWindow = 1310720
-	maxRAMFooters        = 64
-	userAgent            = "ctq/subfinder (miniopendata-tls-ct; +https://huggingface.co/datasets/miniopendata/tls-ct)"
+	footerPrefetchWindow    = 1310720
+	maxFull200Bytes         = 4 * 1024 * 1024
+	maxColumnChunkBytes     = 32 * 1024 * 1024
+	maxRAMShards            = 64
+	userAgent               = "ctq/subfinder (miniopendata-tls-ct; +https://huggingface.co/datasets/miniopendata/tls-ct)"
 )
 
-type cachedFooter struct {
-	meta *fileMetaData
+type cachedShard struct {
+	commit        string
+	pinnedBaseURL string
+	totalSize     int64
+	tailStart     int64
+	tailBuf       []byte
 }
 
 type cachedRedirect struct {
@@ -45,7 +51,7 @@ type Source struct {
 	apiKeys []string
 
 	cacheMu   sync.RWMutex
-	footers   map[string]cachedFooter
+	shards    map[string]cachedShard
 	redirects map[string]cachedRedirect
 }
 
@@ -74,24 +80,49 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			close(results)
 		}(time.Now())
 
-		ri := routeDomain(domain)
+		ri, err := routeDomain(domain)
+		if err != nil {
+			results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
+			stats.Errors++
+			return
+		}
 		if ri.cleanDomain == "" {
 			return
 		}
 
-		token := selectToken(apiKeys)
-		baseURL := resolveBaseURL()
-		rc := s.newRangeClient(session, baseURL, token)
-
-		meta, err := rc.getFooter(ctx, ri.shardPath, &stats)
+		rc := s.newRangeClient(session, resolveBaseURL(), selectToken(apiKeys))
+		shard, err := rc.getShardTail(ctx, ri.shardPath, &stats)
 		if err != nil {
 			results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
 			stats.Errors++
 			return
 		}
 
-		revCol, hasRev := meta.leafByPath["rev_domain"]
-		if !hasRev {
+		ra := &rangeReaderAt{
+			ctx:       ctx,
+			rc:        rc,
+			baseURL:   shard.pinnedBaseURL,
+			relPath:   ri.shardPath,
+			stats:     &stats,
+			totalSize: shard.totalSize,
+			tailStart: shard.tailStart,
+			tailBuf:   shard.tailBuf,
+		}
+		pf, err := parquet.OpenFile(
+			ra,
+			shard.totalSize,
+			parquet.SkipMagicBytes(true),
+			parquet.SkipPageIndex(true),
+			parquet.SkipBloomFilters(true),
+		)
+		if err != nil {
+			results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: fmt.Errorf("open parquet %s: %w", ri.shardPath, err)}
+			stats.Errors++
+			return
+		}
+
+		revCol := findColumnIndex(pf.Schema(), "rev_domain")
+		if revCol < 0 {
 			results <- subscraping.Result{
 				Source: s.Name(),
 				Type:   subscraping.Error,
@@ -102,8 +133,13 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 		}
 
 		seen := make(map[string]struct{})
-		for _, rg := range meta.rowGroups {
-			done, err := s.scanRowGroup(ctx, rc, ri, meta.leaves[revCol], revCol, rg, seen, session, results, &stats)
+		metaRGs := pf.Metadata().RowGroups
+		rowGroups := pf.RowGroups()
+		for rgIdx, rg := range rowGroups {
+			if rgIdx >= len(metaRGs) {
+				break
+			}
+			done, err := s.scanRowGroup(ctx, ra, ri, revCol, rg, metaRGs[rgIdx], seen, session, results, &stats)
 			if err != nil {
 				results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
 				stats.Errors++
@@ -118,13 +154,51 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 	return results
 }
 
+func findColumnIndex(schema *parquet.Schema, name string) int {
+	for i, path := range schema.Columns() {
+		if len(path) == 1 && path[0] == name {
+			return i
+		}
+	}
+	return -1
+}
+
+func columnChunkRange(md format.ColumnMetaData) (int64, int64) {
+	start := md.DataPageOffset
+	if md.DictionaryPageOffset > 0 && md.DictionaryPageOffset < start {
+		start = md.DictionaryPageOffset
+	}
+	return start, md.TotalCompressedSize
+}
+
+func zoneMapOverlapsRange(st format.Statistics, loKey, hiKeyExclusive []byte) bool {
+	minB := st.MinValue
+	if len(minB) == 0 {
+		minB = st.Min
+	}
+	maxB := st.MaxValue
+	if len(maxB) == 0 {
+		maxB = st.Max
+	}
+	if len(minB) == 0 && len(maxB) == 0 {
+		return true
+	}
+	if len(loKey) > 0 && len(maxB) > 0 && bytes.Compare(maxB, loKey) < 0 {
+		return false
+	}
+	if len(hiKeyExclusive) > 0 && len(minB) > 0 && bytes.Compare(minB, hiKeyExclusive) >= 0 {
+		return false
+	}
+	return true
+}
+
 func (s *Source) scanRowGroup(
 	ctx context.Context,
-	rc *rangeClient,
+	ra *rangeReaderAt,
 	ri routeInfo,
-	leaf leafColumn,
 	revCol int,
-	rg rowGroupMeta,
+	rg parquet.RowGroup,
+	rgMeta format.RowGroup,
 	seen map[string]struct{},
 	session *subscraping.Session,
 	results chan<- subscraping.Result,
@@ -133,39 +207,69 @@ func (s *Source) scanRowGroup(
 	if ctx.Err() != nil {
 		return true, nil
 	}
-	if revCol >= len(rg.columns) {
+	if revCol >= len(rgMeta.Columns) || revCol >= len(rg.ColumnChunks()) {
 		return false, nil
 	}
-	cc := rg.columns[revCol]
-	if !zoneMapOverlapsRange(cc.stats, []byte(ri.revDomain), []byte(ri.revPrefixHi)) {
+	colMeta := rgMeta.Columns[revCol].MetaData
+	if !zoneMapOverlapsRange(colMeta.Statistics, []byte(ri.revDomain), []byte(ri.revPrefixHi)) {
 		return false, nil
 	}
-	offset, length := cc.chunkRange()
+
+	offset, length := columnChunkRange(colMeta)
 	if length <= 0 {
 		return false, nil
 	}
-	raw, err := rc.readRange(ctx, ri.shardPath, offset, length, stats)
-	if err != nil {
+	if length > maxColumnChunkBytes {
+		return true, fmt.Errorf("column chunk length %d exceeds limit %d", length, maxColumnChunkBytes)
+	}
+	if err := ra.prefetchChunk(offset, length); err != nil {
 		return true, err
 	}
-	vals, err := decodeStringColumnChunk(leaf, cc, raw, int(rg.numRows))
-	if err != nil {
-		return true, err
+	defer ra.clearChunk()
+
+	pages := rg.ColumnChunks()[revCol].Pages()
+	defer func() { _ = pages.Close() }()
+
+	var valBuf [1024]parquet.Value
+	for {
+		page, err := pages.ReadPage()
+		if errors.Is(err, io.EOF) {
+			return false, nil
+		}
+		if err != nil {
+			return true, err
+		}
+		vr := page.Values()
+		for {
+			n, rerr := vr.ReadValues(valBuf[:])
+			if s.emitValues(ctx, ri, valBuf[:n], seen, session, results, stats) {
+				return true, nil
+			}
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			if rerr != nil {
+				return true, rerr
+			}
+		}
 	}
-	return s.emitMatchingSubdomains(ctx, ri, vals, seen, session, results, stats), nil
 }
 
-func (s *Source) emitMatchingSubdomains(
+func (s *Source) emitValues(
 	ctx context.Context,
 	ri routeInfo,
-	vals []string,
+	vals []parquet.Value,
 	seen map[string]struct{},
 	session *subscraping.Session,
 	results chan<- subscraping.Result,
 	stats *subscraping.Statistics,
 ) bool {
 	maxResults := session.MaxResults
-	for _, rv := range vals {
+	for _, v := range vals {
+		if v.IsNull() {
+			continue
+		}
+		rv := string(v.ByteArray())
 		if rv == "" || (rv != ri.revDomain && (rv < ri.revPrefixLo || rv >= ri.revPrefixHi)) {
 			continue
 		}
@@ -201,9 +305,9 @@ func (s *Source) Name() string {
 	return "ctq"
 }
 
-// IsDefault returns whether this source is enabled by default.
+// IsDefault returns false; ctq is opt-in.
 func (s *Source) IsDefault() bool {
-	return true
+	return false
 }
 
 // HasRecursiveSupport returns whether this source supports enumerating sub-zones.
@@ -211,12 +315,12 @@ func (s *Source) HasRecursiveSupport() bool {
 	return true
 }
 
-// KeyRequirement indicates an optional Hugging Face token (also read from HF_TOKEN).
+// KeyRequirement indicates an optional Hugging Face Bearer token.
 func (s *Source) KeyRequirement() subscraping.KeyRequirement {
 	return subscraping.OptionalKey
 }
 
-// NeedsKey returns false because miniopendata/tls-ct is publicly accessible without authentication.
+// NeedsKey returns false because miniopendata/tls-ct is publicly accessible.
 func (s *Source) NeedsKey() bool {
 	return s.KeyRequirement() == subscraping.RequiredKey
 }
@@ -241,7 +345,75 @@ func selectToken(apiKeys []string) string {
 			return trimmed
 		}
 	}
-	return strings.TrimSpace(os.Getenv("HF_TOKEN"))
+	return ""
+}
+
+type rangeReaderAt struct {
+	ctx       context.Context
+	rc        *rangeClient
+	baseURL   string
+	relPath   string
+	stats     *subscraping.Statistics
+	totalSize int64
+
+	tailStart int64
+	tailBuf   []byte
+
+	chunkStart int64
+	chunkBuf   []byte
+}
+
+func (ra *rangeReaderAt) prefetchChunk(offset, length int64) error {
+	if offset >= ra.tailStart && offset+length <= ra.totalSize {
+		ra.chunkStart = offset
+		ra.chunkBuf = ra.tailBuf[offset-ra.tailStart : offset-ra.tailStart+length]
+		return nil
+	}
+	data, err := ra.rc.readRange(ra.ctx, ra.baseURL, ra.relPath, offset, length, ra.stats)
+	if err != nil {
+		return err
+	}
+	ra.chunkStart = offset
+	ra.chunkBuf = data
+	return nil
+}
+
+func (ra *rangeReaderAt) clearChunk() {
+	ra.chunkStart = 0
+	ra.chunkBuf = nil
+}
+
+func (ra *rangeReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if off < 0 || off >= ra.totalSize {
+		return 0, io.EOF
+	}
+	want := min(int64(len(p)), ra.totalSize-off)
+	if want == 0 {
+		return 0, nil
+	}
+	if len(ra.chunkBuf) > 0 && off >= ra.chunkStart && off+want <= ra.chunkStart+int64(len(ra.chunkBuf)) {
+		n := copy(p[:want], ra.chunkBuf[off-ra.chunkStart:off-ra.chunkStart+want])
+		if n < len(p) {
+			return n, io.EOF
+		}
+		return n, nil
+	}
+	if len(ra.tailBuf) > 0 && off >= ra.tailStart && off+want <= ra.tailStart+int64(len(ra.tailBuf)) {
+		n := copy(p[:want], ra.tailBuf[off-ra.tailStart:off-ra.tailStart+want])
+		if n < len(p) {
+			return n, io.EOF
+		}
+		return n, nil
+	}
+	data, err := ra.rc.readRange(ra.ctx, ra.baseURL, ra.relPath, off, want, ra.stats)
+	if err != nil {
+		return 0, err
+	}
+	n := copy(p, data)
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
 }
 
 type rangeClient struct {
@@ -250,33 +422,24 @@ type rangeClient struct {
 	httpClient *http.Client
 	baseURL    string
 	token      string
-	useCache   bool
 }
 
 func (s *Source) newRangeClient(session *subscraping.Session, baseURL, token string) *rangeClient {
 	var transport http.RoundTripper
 	var timeout time.Duration
-	useCache := true
 	if session != nil && session.Client != nil {
 		transport = session.Client.Transport
 		timeout = session.Client.Timeout
-		if transport != nil {
-			if _, isStdTransport := transport.(*http.Transport); !isStdTransport {
-				// Avoid cross-test cache pollution when tests supply a custom RoundTripper.
-				useCache = false
-			}
-		}
 	}
 	if timeout <= 0 && session != nil && session.Timeout > 0 {
 		timeout = time.Duration(session.Timeout) * time.Second
 	}
 
 	rc := &rangeClient{
-		source:   s,
-		session:  session,
-		baseURL:  strings.TrimRight(baseURL, "/"),
-		token:    token,
-		useCache: useCache,
+		source:  s,
+		session: session,
+		baseURL: strings.TrimRight(baseURL, "/"),
+		token:   token,
 	}
 	rc.httpClient = &http.Client{
 		Transport: transport,
@@ -292,9 +455,15 @@ func (s *Source) newRangeClient(session *subscraping.Session, baseURL, token str
 				if req.URL.Host != via[0].URL.Host {
 					req.Header.Del("Authorization")
 				}
-				if rc.useCache && strings.HasPrefix(via[0].URL.String(), rc.baseURL+"/") {
-					rel := strings.TrimPrefix(via[0].URL.String(), rc.baseURL+"/")
-					rc.recordRedirect(rel, req.URL.String())
+				if req.Response != nil {
+					if commit := sanitizeCommit(req.Response.Header.Get("X-Repo-Commit")); commit != "" {
+						if holder, ok := req.Context().Value(commitCtxKey{}).(*string); ok && *holder == "" {
+							*holder = commit
+						}
+					}
+				}
+				if originKey, ok := req.Context().Value(redirectKeyCtxKey{}).(string); ok && originKey != "" {
+					rc.recordRedirect(originKey, req.URL.String())
 				}
 			}
 			return nil
@@ -303,26 +472,53 @@ func (s *Source) newRangeClient(session *subscraping.Session, baseURL, token str
 	return rc
 }
 
-func (rc *rangeClient) cacheKey(relPath string) string {
-	return rc.baseURL + "|" + strings.TrimLeft(relPath, "/")
+type (
+	commitCtxKey      struct{}
+	redirectKeyCtxKey struct{}
+)
+
+func sanitizeCommit(raw string) string {
+	c := strings.TrimSpace(raw)
+	if len(c) < 7 || len(c) > 64 {
+		return ""
+	}
+	for i := range len(c) {
+		ch := c[i]
+		isHex := (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')
+		if !isHex {
+			return ""
+		}
+	}
+	return c
 }
 
-func (rc *rangeClient) targetURL(relPath string) (u string, sendToken bool) {
-	clean := strings.TrimLeft(relPath, "/")
-	rawURL := rc.baseURL + "/" + clean
-	if !rc.useCache {
-		return rawURL, rc.token != ""
+func pinBaseURLToCommit(baseURL, commit string) string {
+	if commit == "" {
+		return baseURL
 	}
+	if prefix, ok := strings.CutSuffix(baseURL, "/resolve/main"); ok {
+		return prefix + "/resolve/" + commit
+	}
+	return baseURL
+}
+
+func cacheKey(baseURL, relPath string) string {
+	return strings.TrimRight(baseURL, "/") + "|" + strings.TrimLeft(relPath, "/")
+}
+
+func (rc *rangeClient) targetURL(baseURL, relPath string) (u string, fromCache bool) {
+	clean := strings.TrimLeft(relPath, "/")
+	rawURL := strings.TrimRight(baseURL, "/") + "/" + clean
 	rc.source.cacheMu.RLock()
-	cr, ok := rc.source.redirects[rc.cacheKey(clean)]
+	cr, ok := rc.source.redirects[cacheKey(baseURL, clean)]
 	rc.source.cacheMu.RUnlock()
 	if ok && time.Now().Before(cr.expiresAt) && cr.signedURL != "" {
-		return cr.signedURL, false
+		return cr.signedURL, true
 	}
-	return rawURL, rc.token != ""
+	return rawURL, false
 }
 
-func (rc *rangeClient) recordRedirect(relPath, signedURL string) {
+func (rc *rangeClient) recordRedirect(key, signedURL string) {
 	if signedURL == "" {
 		return
 	}
@@ -331,16 +527,16 @@ func (rc *rangeClient) recordRedirect(relPath, signedURL string) {
 	if rc.source.redirects == nil {
 		rc.source.redirects = make(map[string]cachedRedirect)
 	}
-	rc.source.redirects[rc.cacheKey(relPath)] = cachedRedirect{
+	rc.source.redirects[key] = cachedRedirect{
 		signedURL: signedURL,
 		expiresAt: exp,
 	}
 	rc.source.cacheMu.Unlock()
 }
 
-func (rc *rangeClient) evictRedirect(relPath string) {
+func (rc *rangeClient) evictRedirect(key string) {
 	rc.source.cacheMu.Lock()
-	delete(rc.source.redirects, rc.cacheKey(relPath))
+	delete(rc.source.redirects, key)
 	rc.source.cacheMu.Unlock()
 }
 
@@ -380,155 +576,167 @@ func (rc *rangeClient) waitRateLimit(ctx context.Context) error {
 	return nil
 }
 
-func (rc *rangeClient) doRangeRequest(ctx context.Context, relPath, rangeHeader string, stats *subscraping.Statistics) (*http.Response, error) {
-	for attempt := 0; attempt < 2; attempt++ {
+func (rc *rangeClient) doRangeRequest(ctx context.Context, baseURL, relPath, rangeHeader string, stats *subscraping.Statistics) (*http.Response, string, error) {
+	key := cacheKey(baseURL, relPath)
+	for range 2 {
 		if err := rc.waitRateLimit(ctx); err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		target, sendAuth := rc.targetURL(relPath)
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		target, fromCache := rc.targetURL(baseURL, relPath)
+		var commit string
+		reqCtx := context.WithValue(ctx, commitCtxKey{}, &commit)
+		if !fromCache {
+			reqCtx = context.WithValue(reqCtx, redirectKeyCtxKey{}, key)
+		}
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		req.Header.Set("User-Agent", userAgent)
 		req.Header.Set("Range", rangeHeader)
-		if sendAuth && rc.token != "" {
+		if !fromCache && rc.token != "" {
 			req.Header.Set("Authorization", "Bearer "+rc.token)
 		}
 
 		stats.Requests++
 		resp, err := rc.httpClient.Do(req)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if rc.session != nil {
 			subscraping.LimitResponseBody(resp, rc.session.MaxResponseBodySize)
 		}
+		if commit == "" {
+			commit = sanitizeCommit(resp.Header.Get("X-Repo-Commit"))
+		}
 
-		// If a cached signed redirect URL expired, evict and retry once via the base URL.
-		if (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && rc.useCache && !sendAuth {
+		if (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && fromCache {
 			rc.session.DiscardHTTPResponse(resp)
-			rc.evictRedirect(relPath)
+			rc.evictRedirect(key)
 			continue
 		}
-		return resp, nil
+		return resp, commit, nil
 	}
-	return nil, fmt.Errorf("failed range request for %s after redirect refresh", relPath)
+	return nil, "", fmt.Errorf("failed range request for %s after redirect refresh", relPath)
 }
 
-func (rc *rangeClient) loadCachedFooter(key string) *fileMetaData {
-	if !rc.useCache {
-		return nil
-	}
+func (rc *rangeClient) loadCachedShard(key string) (cachedShard, bool) {
 	rc.source.cacheMu.RLock()
 	defer rc.source.cacheMu.RUnlock()
-	return rc.source.footers[key].meta
+	cs, ok := rc.source.shards[key]
+	return cs, ok
 }
 
-func (rc *rangeClient) storeCachedFooter(key string, meta *fileMetaData) {
-	if !rc.useCache {
-		return
-	}
+func (rc *rangeClient) storeCachedShard(key string, cs cachedShard) {
 	rc.source.cacheMu.Lock()
 	defer rc.source.cacheMu.Unlock()
-	if rc.source.footers == nil {
-		rc.source.footers = make(map[string]cachedFooter)
+	if rc.source.shards == nil {
+		rc.source.shards = make(map[string]cachedShard)
 	}
-	if len(rc.source.footers) >= maxRAMFooters {
-		for k := range rc.source.footers {
-			delete(rc.source.footers, k)
+	if len(rc.source.shards) >= maxRAMShards {
+		for k := range rc.source.shards {
+			delete(rc.source.shards, k)
 			break
 		}
 	}
-	rc.source.footers[key] = cachedFooter{meta: meta}
+	rc.source.shards[key] = cs
 }
 
-func (rc *rangeClient) fetchFooterBytes(ctx context.Context, relPath string, stats *subscraping.Statistics) ([]byte, error) {
-	resp, err := rc.doRangeRequest(ctx, relPath, fmt.Sprintf("bytes=-%d", footerPrefetchWindow), stats)
+func (rc *rangeClient) getShardTail(ctx context.Context, relPath string, stats *subscraping.Statistics) (cachedShard, error) {
+	key := cacheKey(rc.baseURL, relPath)
+	if cs, ok := rc.loadCachedShard(key); ok {
+		return cs, nil
+	}
+
+	resp, commit, err := rc.doRangeRequest(ctx, rc.baseURL, relPath, fmt.Sprintf("bytes=-%d", footerPrefetchWindow), stats)
 	if err != nil {
-		return nil, err
+		return cachedShard{}, err
 	}
-	body, rerr := io.ReadAll(resp.Body)
-	rc.session.DiscardHTTPResponse(resp)
-	if rerr != nil {
-		return nil, rerr
-	}
+	defer rc.session.DiscardHTTPResponse(resp)
+
 	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
-		return nil, &subscraping.StatusCodeError{StatusCode: resp.StatusCode, URL: rc.baseURL + "/" + relPath}
+		return cachedShard{}, &subscraping.StatusCodeError{StatusCode: resp.StatusCode, URL: rc.baseURL + "/" + relPath}
+	}
+
+	maxRead := int64(footerPrefetchWindow)
+	if resp.StatusCode == http.StatusOK {
+		maxRead = maxFull200Bytes
+	}
+	body, err := readBounded(resp.Body, maxRead)
+	if err != nil {
+		return cachedShard{}, fmt.Errorf("read footer tail on %s: %w", relPath, err)
 	}
 	if len(body) < 12 {
-		return nil, fmt.Errorf("short parquet footer response (%d B) on %s", len(body), relPath)
+		return cachedShard{}, fmt.Errorf("short parquet footer response (%d B) on %s", len(body), relPath)
 	}
 
-	tail := body[len(body)-8:]
-	if string(tail[4:8]) != "PAR1" {
-		return nil, fmt.Errorf("invalid parquet magic on %s: %q", relPath, tail[4:8])
-	}
-	flen := int(binary.LittleEndian.Uint32(tail[0:4]))
-	totalSz := parseContentRangeTotal(resp.Header.Get("Content-Range"))
-	if totalSz <= 0 && resp.StatusCode == http.StatusOK {
+	var totalSz, tailStart int64
+	if resp.StatusCode == http.StatusPartialContent {
+		start, end, total, ok := parseContentRange(resp.Header.Get("Content-Range"))
+		if !ok || end != total-1 || end-start+1 != int64(len(body)) {
+			return cachedShard{}, fmt.Errorf("invalid Content-Range %q on %s", resp.Header.Get("Content-Range"), relPath)
+		}
+		totalSz = total
+		tailStart = start
+	} else {
 		totalSz = int64(len(body))
-	}
-	if totalSz <= 0 || int64(flen)+12 > totalSz {
-		return nil, fmt.Errorf("invalid footer length %d for total size %d on %s", flen, totalSz, relPath)
-	}
-	if flen+8 <= len(body) {
-		return body[len(body)-8-flen : len(body)-8], nil
+		tailStart = 0
 	}
 
-	haveBytes := len(body) - 8
-	needPrefix := flen - haveBytes
-	prefix, err := rc.readRange(ctx, relPath, totalSz-8-int64(flen), int64(needPrefix), stats)
-	if err != nil {
-		return nil, err
+	pinnedBase := pinBaseURLToCommit(rc.baseURL, commit)
+	cs := cachedShard{
+		commit:        commit,
+		pinnedBaseURL: pinnedBase,
+		totalSize:     totalSz,
+		tailStart:     tailStart,
+		tailBuf:       body,
 	}
-	footerBytes := make([]byte, flen)
-	copy(footerBytes[:needPrefix], prefix)
-	copy(footerBytes[needPrefix:], body[:haveBytes])
-	return footerBytes, nil
+	rc.storeCachedShard(key, cs)
+	if pinnedBase != rc.baseURL {
+		pinnedKey := cacheKey(pinnedBase, relPath)
+		rc.storeCachedShard(pinnedKey, cs)
+		rc.source.cacheMu.Lock()
+		if cr, ok := rc.source.redirects[key]; ok {
+			rc.source.redirects[pinnedKey] = cr
+		}
+		rc.source.cacheMu.Unlock()
+	}
+	return cs, nil
 }
 
-func (rc *rangeClient) getFooter(ctx context.Context, relPath string, stats *subscraping.Statistics) (*fileMetaData, error) {
-	key := rc.cacheKey(relPath)
-	if meta := rc.loadCachedFooter(key); meta != nil {
-		return meta, nil
-	}
-	footerBytes, err := rc.fetchFooterBytes(ctx, relPath, stats)
-	if err != nil {
-		return nil, err
-	}
-	meta, err := parseFileMetaData(footerBytes)
-	if err != nil {
-		return nil, fmt.Errorf("parse parquet footer %s: %w", relPath, err)
-	}
-	rc.storeCachedFooter(key, meta)
-	return meta, nil
-}
-
-func (rc *rangeClient) readRange(ctx context.Context, relPath string, offset, length int64, stats *subscraping.Statistics) ([]byte, error) {
+func (rc *rangeClient) readRange(ctx context.Context, baseURL, relPath string, offset, length int64, stats *subscraping.Statistics) ([]byte, error) {
 	if length <= 0 {
 		return nil, nil
 	}
-	rangeHdr := fmt.Sprintf("bytes=%d-%d", offset, offset+length-1)
-	resp, err := rc.doRangeRequest(ctx, relPath, rangeHdr, stats)
+	endWant := offset + length - 1
+	rangeHdr := fmt.Sprintf("bytes=%d-%d", offset, endWant)
+	resp, _, err := rc.doRangeRequest(ctx, baseURL, relPath, rangeHdr, stats)
 	if err != nil {
 		return nil, err
 	}
 	defer rc.session.DiscardHTTPResponse(resp)
 
 	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
-		return nil, &subscraping.StatusCodeError{StatusCode: resp.StatusCode, URL: rc.baseURL + "/" + relPath}
+		return nil, &subscraping.StatusCodeError{StatusCode: resp.StatusCode, URL: baseURL + "/" + relPath}
 	}
 
 	if resp.StatusCode == http.StatusOK {
-		all, err := io.ReadAll(resp.Body)
+		if offset+length > maxFull200Bytes {
+			return nil, fmt.Errorf("server ignored Range header for %s (HTTP 200)", relPath)
+		}
+		all, err := readBounded(resp.Body, maxFull200Bytes)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("server ignored Range header for %s: %w", relPath, err)
 		}
 		if offset+length > int64(len(all)) {
-			return nil, fmt.Errorf("truncated full response (%d B) for range %d-%d on %s", len(all), offset, offset+length-1, relPath)
+			return nil, fmt.Errorf("truncated full response (%d B) for range %d-%d on %s", len(all), offset, endWant, relPath)
 		}
 		return all[offset : offset+length], nil
+	}
+
+	start, end, total, ok := parseContentRange(resp.Header.Get("Content-Range"))
+	if !ok || start != offset || end != endWant || end >= total {
+		return nil, fmt.Errorf("unexpected Content-Range %q for range %d-%d on %s", resp.Header.Get("Content-Range"), offset, endWant, relPath)
 	}
 
 	out := make([]byte, length)
@@ -538,14 +746,35 @@ func (rc *rangeClient) readRange(ctx context.Context, relPath string, offset, le
 	return out, nil
 }
 
-func parseContentRangeTotal(cr string) int64 {
-	slash := strings.LastIndexByte(cr, '/')
-	if slash < 0 {
-		return -1
-	}
-	n, err := strconv.ParseInt(strings.TrimSpace(cr[slash+1:]), 10, 64)
+func readBounded(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
-		return -1
+		return nil, err
 	}
-	return n
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("response body exceeds limit of %d bytes", limit)
+	}
+	return data, nil
+}
+
+func parseContentRange(cr string) (start, end, total int64, ok bool) {
+	rest, found := strings.CutPrefix(strings.TrimSpace(cr), "bytes ")
+	if !found {
+		return 0, 0, 0, false
+	}
+	span, totalStr, found := strings.Cut(rest, "/")
+	if !found {
+		return 0, 0, 0, false
+	}
+	startStr, endStr, found := strings.Cut(span, "-")
+	if !found {
+		return 0, 0, 0, false
+	}
+	s, err1 := strconv.ParseInt(strings.TrimSpace(startStr), 10, 64)
+	e, err2 := strconv.ParseInt(strings.TrimSpace(endStr), 10, 64)
+	t, err3 := strconv.ParseInt(strings.TrimSpace(totalStr), 10, 64)
+	if err1 != nil || err2 != nil || err3 != nil || s < 0 || e < s || t <= e {
+		return 0, 0, 0, false
+	}
+	return s, e, t, true
 }

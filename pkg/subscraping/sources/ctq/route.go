@@ -8,8 +8,6 @@ import (
 
 const defaultMainBasePrefix = "base/v1"
 
-// routeInfo holds deterministic 256-shard routing metadata for a domain query
-// against the miniopendata/tls-ct Hugging Face Parquet dataset.
 type routeInfo struct {
 	cleanDomain string
 	revDomain   string
@@ -20,7 +18,6 @@ type routeInfo struct {
 	shardPath   string
 }
 
-// cleanDomain normalizes a domain or wildcard pattern ("*.example.com." -> "example.com").
 func cleanDomain(raw string) string {
 	s := strings.TrimSpace(strings.ToLower(raw))
 	for strings.HasPrefix(s, "*.") || strings.HasPrefix(s, "%.") {
@@ -29,8 +26,6 @@ func cleanDomain(raw string) string {
 	return strings.TrimRight(s, ".")
 }
 
-// reverseCodepoints reverses a UTF-8 string rune-by-rune (bit-exact match with
-// DuckDB reverse() and the C++/Go ctq implementations).
 func reverseCodepoints(s string) string {
 	runes := []rune(s)
 	for i, j := 0, len(runes)-1; i < j; i, j = i+1, j-1 {
@@ -39,9 +34,7 @@ func reverseCodepoints(s string) string {
 	return string(runes)
 }
 
-// routeDomain computes the deterministic 256-shard MD5(rev_root2)[0] route for
-// base/v1/data/shard-XXX.parquet.
-func routeDomain(domain string) routeInfo {
+func routeDomain(domain string) (routeInfo, error) {
 	clean := cleanDomain(domain)
 	rev := reverseCodepoints(clean)
 	dot1 := strings.IndexByte(rev, '.')
@@ -56,8 +49,11 @@ func routeDomain(domain string) routeInfo {
 			rootKey = rev[:dot1+1+dot2]
 		}
 	}
-	sum := md5.Sum([]byte(rootKey))
-	sid := int(sum[0])
+	h := md5.New()
+	if _, err := h.Write([]byte(rootKey)); err != nil {
+		return routeInfo{}, fmt.Errorf("hash shard root key: %w", err)
+	}
+	sid := int(h.Sum(nil)[0])
 	return routeInfo{
 		cleanDomain: clean,
 		revDomain:   rev,
@@ -66,5 +62,5 @@ func routeDomain(domain string) routeInfo {
 		rootKey:     rootKey,
 		shardID:     sid,
 		shardPath:   fmt.Sprintf("%s/data/shard-%03d.parquet", defaultMainBasePrefix, sid),
-	}
+	}, nil
 }
