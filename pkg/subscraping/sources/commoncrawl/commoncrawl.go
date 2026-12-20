@@ -148,7 +148,7 @@ func (s *Source) getSubdomains(ctx context.Context, searchURL, domain string, se
 
 			scanner := bufio.NewScanner(resp.Body)
 			// Archived URLs can be longer than the 64KB default.
-			scanner.Buffer(nil, 10*1024*1024)
+			scanner.Buffer(nil, 10*1024*1024+1)
 			for scanner.Scan() {
 				select {
 				case <-ctx.Done():

@@ -119,6 +119,36 @@ func TestGitlabReadsPastLongLines(t *testing.T) {
 	require.ElementsMatch(t, []string{"long.example.com", "after.example.com"}, got)
 }
 
+// A line of exactly 10 MiB of content must still be read, with room left for
+// its newline in the scanner buffer.
+func TestGitlabReadsLineAtLimit(t *testing.T) {
+	prefix := "https://long.example.com/?q="
+	raw := prefix + strings.Repeat("/", 10*1024*1024-len(prefix)) + "\nhttps://after.example.com/\n"
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		body := raw
+		if req.URL.Path == "/api/v4/search" {
+			body = `[{"data":"x","project_id":1,"path":"a.js","ref":"main"}]`
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: req}, nil
+	})
+	extractor, err := subscraping.NewSubdomainExtractor("example.com")
+	require.NoError(t, err)
+	session := &subscraping.Session{Client: &http.Client{Transport: transport}, RequestLimiter: immediateLimiter{}, Extractor: extractor}
+
+	source := &Source{}
+	source.AddApiKeys([]string{"token"})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ctx = context.WithValue(ctx, subscraping.CtxSourceArg, source.Name())
+
+	var got []string
+	for result := range source.Run(ctx, "example.com", session) {
+		require.Equal(t, subscraping.Subdomain, result.Type, "%v", result.Error)
+		got = append(got, result.Value)
+	}
+	require.ElementsMatch(t, []string{"long.example.com", "after.example.com"}, got)
+}
+
 type trackingCloser struct {
 	io.Reader
 	closed atomic.Bool

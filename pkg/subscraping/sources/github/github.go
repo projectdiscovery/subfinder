@@ -231,7 +231,7 @@ func (s *Source) processItems(ctx context.Context, items []item, name string, se
 			if resp.StatusCode == http.StatusOK {
 				scanner := bufio.NewScanner(resp.Body)
 				// Minified files can hold lines over the 64KB default.
-				scanner.Buffer(nil, 10*1024*1024)
+				scanner.Buffer(nil, 10*1024*1024+1)
 				for scanner.Scan() {
 					select {
 					case <-ctx.Done():

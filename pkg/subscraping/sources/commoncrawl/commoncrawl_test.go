@@ -93,3 +93,19 @@ func TestCommoncrawlReadsPastLongLines(t *testing.T) {
 	assert.Empty(t, errs)
 	assert.Equal(t, []string{"long.example.com", "after.example.com"}, subs)
 }
+
+// A line of exactly 10 MiB of content must still be read, with room left for
+// its newline in the scanner buffer.
+func TestCommoncrawlReadsLineAtLimit(t *testing.T) {
+	prefix := "https://long.example.com/?q="
+	body := prefix + strings.Repeat("/", 10*1024*1024-len(prefix)) + "\nhttps://after.example.com/\n"
+	subs, errs := run(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/collinfo.json" {
+			_, _ = fmt.Fprintf(w, `[{"id":"CC-MAIN-%d-01","cdx-api":"https://index.commoncrawl.org/CC-MAIN-%d-01-index"}]`, year, year)
+			return
+		}
+		_, _ = fmt.Fprint(w, body)
+	})
+	assert.Empty(t, errs)
+	assert.Equal(t, []string{"long.example.com", "after.example.com"}, subs)
+}
