@@ -151,6 +151,74 @@ func TestSourceRunRefusesForeignNextLink(t *testing.T) {
 	}
 }
 
+func TestSourceRunReportsMissingPage(t *testing.T) {
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.RequestURI() {
+		case "/api/v1/domains/example.com":
+			return reply(http.StatusOK, `{"id":"`+scanID+`"}`), nil
+		case "/api/v1/scans/" + scanID + "/subdomains?limit=200":
+			return reply(http.StatusOK, `{"next":"https://subanalyzer.com/api/v1/scans/`+scanID+`/subdomains?cursor=abc&limit=200",`+
+				`"results":[{"subdomain":"api.example.com"}]}`), nil
+		}
+		return reply(http.StatusNotFound, `{"detail":"Scan not found.","code":"NOT_FOUND"}`), nil
+	})
+	source := &Source{}
+	source.AddApiKeys([]string{"test-key"})
+	values, errs := collect(t, source, newTestSession(t, "example.com", transport))
+	if len(values) != 1 || values[0] != "api.example.com" || len(errs) != 1 {
+		t.Errorf("values = %v, errors = %v; want [api.example.com] and one error", values, errs)
+	}
+	if stats := source.Statistics(); stats.Requests != 3 || stats.Errors != 1 {
+		t.Errorf("unexpected statistics: %+v", stats)
+	}
+}
+
+func TestSourceRunKeepsKeyWithinOrigin(t *testing.T) {
+	tests := []struct {
+		name     string
+		location string
+		follows  bool
+	}{
+		{"same origin", "https://subanalyzer.com/api/v1/domains/example.com?moved=1", true},
+		{"plain http", "http://subanalyzer.com/api/v1/domains/example.com", false},
+		{"subdomain", "https://api.subanalyzer.com/api/v1/domains/example.com", false},
+		{"other host", "https://evil.example/steal", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var sent []string
+			transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				sent = append(sent, req.URL.Scheme+"://"+req.URL.Host)
+				if req.URL.Query().Get("moved") == "" {
+					resp := reply(http.StatusFound, "")
+					resp.Header.Set("Location", tt.location)
+					return resp, nil
+				}
+				return reply(http.StatusNotFound, `{"detail":"No scan found for this domain.","code":"NOT_FOUND"}`), nil
+			})
+			session := newTestSession(t, "example.com", transport)
+			source := &Source{}
+			source.AddApiKeys([]string{"test-key"})
+			_, errs := collect(t, source, session)
+
+			for _, origin := range sent {
+				if origin != "https://subanalyzer.com" {
+					t.Errorf("sent the key to %s", origin)
+				}
+			}
+			if tt.follows && (len(sent) != 2 || len(errs) != 0) {
+				t.Errorf("requests = %v, errors = %v; want the redirect followed", sent, errs)
+			}
+			if !tt.follows && (len(sent) != 1 || len(errs) != 1) {
+				t.Errorf("requests = %v, errors = %v; want the redirect refused", sent, errs)
+			}
+			if session.Client.CheckRedirect != nil {
+				t.Error("the shared client's redirect policy was changed")
+			}
+		})
+	}
+}
+
 func TestSourceRunMaxResults(t *testing.T) {
 	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if strings.HasPrefix(req.URL.Path, "/api/v1/domains/") {

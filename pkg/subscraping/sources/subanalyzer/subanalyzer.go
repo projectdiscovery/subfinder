@@ -67,7 +67,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			return
 		}
 
-		s.enumerate(ctx, strings.ToLower(domain), keys, session, results, &stats)
+		s.enumerate(ctx, strings.ToLower(domain), keys, apiSession(session), results, &stats)
 	}()
 
 	return results
@@ -90,8 +90,15 @@ func (s *Source) enumerate(ctx context.Context, domain string, keys *subscraping
 	pageURL := fmt.Sprintf("%s/api/v1/scans/%s/subdomains?limit=%d", baseURL, url.PathEscape(latest.ID), pageSize)
 	for pageURL != "" {
 		var page subdomainPage
-		if _, err := s.getJSON(ctx, pageURL, keys, session, stats, &page); err != nil {
+		found, err := s.getJSON(ctx, pageURL, keys, session, stats, &page)
+		if err != nil {
 			s.trySendError(ctx, results, fmt.Errorf("subdomains: %w", err), stats)
+			return
+		}
+		if !found {
+			// The scan was there a moment ago, so a 404 here means the listing
+			// stopped short, not that it ended.
+			s.trySendError(ctx, results, fmt.Errorf("subdomains: scan %s not found", latest.ID), stats)
 			return
 		}
 		for _, row := range page.Results {
@@ -118,8 +125,8 @@ func (s *Source) enumerate(ctx context.Context, domain string, keys *subscraping
 }
 
 // getJSON sends one keyed GET and decodes the answer into out. A 404 is not an
-// error: it reports false, since the API answers 404 for a domain it holds no
-// scan of.
+// error: it reports false, and the caller decides what the missing resource
+// means.
 func (s *Source) getJSON(ctx context.Context, requestURL string, keys *subscraping.KeyRing[string], session *subscraping.Session, stats *subscraping.Statistics, out any) (bool, error) {
 	resp, err := keys.Do(session, func(key string) (*http.Response, error) {
 		stats.Requests++
@@ -142,6 +149,36 @@ func (s *Source) getJSON(ctx context.Context, requestURL string, keys *subscrapi
 		return false, err
 	}
 	return true, nil
+}
+
+// apiSession returns a copy of session whose client follows a redirect only
+// within the origin of the request that led to it. Go's default policy keeps
+// the Authorization header on a redirect to the same host over plain HTTP, or
+// to a subdomain of it, so without this a redirect could carry the key out of
+// the origin that sameOrigin holds pagination to. The shared client and its
+// transport are left as they are: other sources rely on them.
+func apiSession(session *subscraping.Session) *subscraping.Session {
+	local := *session
+	client := http.Client{}
+	if session.Client != nil {
+		client = *session.Client
+	}
+	client.CheckRedirect = sameOriginRedirect
+	local.Client = &client
+	return &local
+}
+
+// sameOriginRedirect refuses a redirect whose scheme or host differs from the
+// first request's, and stops after ten hops as Go's default policy does.
+func sameOriginRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	first := via[0].URL
+	if req.URL.Scheme != first.Scheme || req.URL.Host != first.Host {
+		return fmt.Errorf("refused redirect from %s://%s to %s://%s", first.Scheme, first.Host, req.URL.Scheme, req.URL.Host)
+	}
+	return nil
 }
 
 // sameOrigin returns the API's next-page link after checking it points at the
