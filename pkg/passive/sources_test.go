@@ -65,6 +65,7 @@ var (
 		"urlscan",
 		"validin",
 		"vantaprism",
+		"subanalyzer",
 		"subdomaincenter",
 	}
 
@@ -107,6 +108,7 @@ var (
 		"digitalyama",
 		"urlscan",
 		"validin",
+		"subanalyzer",
 		"subdomaincenter",
 	}
 
