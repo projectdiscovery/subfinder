@@ -252,8 +252,7 @@ func redactHTTPError(err error, redactURL []func(string) string) error {
 // merely dropped while re-encoding the query is not a secret, and treating it
 // as one would mask unrelated text. The query is split the same way
 // redactQueryCredentials splits it, so values that url.ParseQuery rejects are
-// still found. Each value appears once, longest first, ready for a single
-// replacement pass.
+// still found. Each value appears once, longest first, up to a fixed bound.
 func secretQueryValues(original, redacted string) []string {
 	masked := make(map[string]struct{})
 	for _, param := range rawQueryParams(redacted) {
@@ -269,6 +268,9 @@ func secretQueryValues(original, redacted string) []string {
 	seen := make(map[string]struct{})
 	var secrets []string
 	add := func(secret string) {
+		if len(secrets) >= maxSecretReplacements {
+			return
+		}
 		if secret == "" || secret == "redacted" {
 			return
 		}
@@ -359,11 +361,7 @@ func redactErrorText(err error, secrets []string, redactURL []func(string) strin
 	if len(secrets) > 0 {
 		// One pass over the message: text that a replacement inserts is never
 		// scanned again, so the message cannot grow by feeding on itself.
-		pairs := make([]string, 0, 2*len(secrets))
-		for _, secret := range secrets {
-			pairs = append(pairs, secret, "redacted")
-		}
-		redactedMsg = strings.NewReplacer(pairs...).Replace(redactedMsg)
+		redactedMsg = redactSecretsIn(redactedMsg, secrets)
 	}
 	if redactedMsg == msg {
 		return err

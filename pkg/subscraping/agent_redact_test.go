@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -367,6 +368,71 @@ func TestHTTPRequestWrapper_RedactsCanonicalEscapedKey(t *testing.T) {
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "s3cret%2Fkey")
 	assert.NotContains(t, err.Error(), "s3cret/key")
+}
+
+// TestHTTPRequestWrapper_LargeLocationHeaderStaysBounded checks that a large
+// 302 Location header whose query holds many distinct credential values does
+// not amplify into hundreds of MB of allocations while redacting the failed
+// redirect error.
+func TestHTTPRequestWrapper_LargeLocationHeaderStaysBounded(t *testing.T) {
+	const targetHeaderSize = 1015 * 1024
+
+	var b strings.Builder
+	b.WriteString("https://example.test/target?token=")
+	const hex = "0123456789ABCDEF"
+	for i := 0; i < 256; i++ {
+		b.WriteByte('%')
+		b.WriteByte(hex[i>>4])
+		b.WriteByte(hex[i&15])
+	}
+	b.WriteString("&")
+
+	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
+	prefix := 0
+	for {
+		p := make([]byte, 3)
+		x := prefix
+		for j := range p {
+			p[j] = alphabet[x%len(alphabet)]
+			x /= len(alphabet)
+		}
+		pair := "key=" + string(p) + "a&key=" + string(p) + "b&"
+		if b.Len()+len(pair) > targetHeaderSize {
+			break
+		}
+		b.WriteString(pair)
+		prefix++
+	}
+	location := b.String()
+
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/start" {
+			return nil, io.ErrUnexpectedEOF
+		}
+		header := make(http.Header)
+		header.Set("Location", location)
+		return &http.Response{
+			StatusCode: http.StatusFound,
+			Header:     header,
+			Body:       io.NopCloser(strings.NewReader("")),
+			Request:    req,
+		}, nil
+	})}
+	req, err := http.NewRequest(http.MethodGet, "https://example.test/start", nil)
+	require.NoError(t, err)
+
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err = httpRequestWrapper(client, req, 0)
+	runtime.ReadMemStats(&after)
+	require.Error(t, err)
+
+	const limit = 64 << 20
+	allocated := after.TotalAlloc - before.TotalAlloc
+	assert.Less(t, allocated, uint64(limit),
+		"redacting a %d-byte Location header allocated %d bytes (%.1f MiB)",
+		len(location), allocated, float64(allocated)/(1<<20))
 }
 
 type temporaryError struct{ msg string }
