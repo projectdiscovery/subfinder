@@ -106,6 +106,62 @@ func TestHTTPRequestWrapper_RedactsKeyOnFailedRequest(t *testing.T) {
 	assert.Contains(t, logs.combined(), "apiKey=redacted")
 }
 
+// TestHTTPRequestWrapper_RedactsKeyInFailedResponseBody checks that a failed
+// response body echoing the key is masked before the debug log prints it, and
+// that the body handed back to the source stays untouched.
+func TestHTTPRequestWrapper_RedactsKeyInFailedResponseBody(t *testing.T) {
+	tests := []struct {
+		name     string
+		rawURL   string
+		body     string
+		redact   func(string) string
+		wantBody string
+	}{
+		{
+			name:     "default apiKey",
+			rawURL:   "https://api.shodan.io/dns/domain/example.com?key=" + testAPIKey,
+			body:     `{"error":"invalid apiKey ` + testAPIKey + `"}`,
+			wantBody: `{"error":"invalid apiKey redacted"}`,
+		},
+		{
+			name:     "source redactor k",
+			rawURL:   "https://2.intelx.io/phonebook/search?k=" + testAPIKey,
+			body:     `{"error":"bad k=` + testAPIKey + `"}`,
+			redact:   func(raw string) string { return RedactQueryParam(raw, "k") },
+			wantBody: `{"error":"bad k=redacted"}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := setTestLogLevel(t, levels.LevelDebug)
+			body := tt.body
+			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusForbidden,
+					Body:       io.NopCloser(strings.NewReader(body)),
+					Header:     http.Header{},
+				}, nil
+			})}
+			req, err := http.NewRequest(http.MethodGet, tt.rawURL, nil)
+			require.NoError(t, err)
+
+			resp, err := httpRequestWrapper(client, req, 0, tt.redact)
+			require.NotNil(t, resp)
+			defer func() { _ = resp.Body.Close() }()
+
+			var statusErr *StatusCodeError
+			require.ErrorAs(t, err, &statusErr)
+			assert.NotContains(t, err.Error(), testAPIKey)
+			assert.NotContains(t, logs.combined(), testAPIKey)
+			assert.Contains(t, logs.combined(), tt.wantBody)
+
+			restored, readErr := io.ReadAll(resp.Body)
+			require.NoError(t, readErr)
+			assert.Equal(t, body, string(restored))
+		})
+	}
+}
+
 // TestHTTPRequestWrapper_RedactsKeyOnTransportError checks the error returned
 // when the request never gets a response, which also carries the URL.
 func TestHTTPRequestWrapper_RedactsKeyOnTransportError(t *testing.T) {

@@ -191,7 +191,9 @@ func httpRequestWrapper(client *http.Client, request *http.Request, maxResponseB
 	LimitResponseBody(response, maxResponseBodySize)
 
 	if response.StatusCode != http.StatusOK {
-		requestURL, _ := url.QueryUnescape(redactURLString(request.URL.String(), redactURL))
+		rawRequestURL := request.URL.String()
+		redactedRequestURL := redactURLString(rawRequestURL, redactURL)
+		requestURL, _ := url.QueryUnescape(redactedRequestURL)
 
 		gologger.Debug().MsgFunc(func() string {
 			if response.Body == nil {
@@ -211,7 +213,8 @@ func httpRequestWrapper(client *http.Client, request *http.Request, maxResponseB
 				Reader: restored,
 				Closer: response.Body,
 			}
-			return fmt.Sprintf("Response for failed request against %s:\n%s", requestURL, body)
+			bodyText := redactSecretsIn(string(body), secretQueryValues(rawRequestURL, redactedRequestURL))
+			return fmt.Sprintf("Response for failed request against %s:\n%s", requestURL, bodyText)
 		})
 		return response, &StatusCodeError{StatusCode: response.StatusCode, URL: requestURL}
 	}
@@ -288,6 +291,31 @@ func secretQueryValues(original, redacted string) []string {
 	}
 	sort.SliceStable(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
 	return secrets
+}
+
+// maxSecretReplacements bounds how many distinct secret values are expanded
+// into a replacer, so a huge query cannot amplify memory.
+const maxSecretReplacements = 64
+
+// redactSecretsIn masks in text only the secrets that occur in it, up to a
+// fixed bound, so a large query cannot amplify memory through a replacer.
+func redactSecretsIn(text string, secrets []string) string {
+	if len(secrets) == 0 {
+		return text
+	}
+	pairs := make([]string, 0, 2*maxSecretReplacements)
+	for _, secret := range secrets {
+		if len(pairs) >= 2*maxSecretReplacements {
+			break
+		}
+		if strings.Contains(text, secret) {
+			pairs = append(pairs, secret, "redacted")
+		}
+	}
+	if len(pairs) == 0 {
+		return text
+	}
+	return strings.NewReplacer(pairs...).Replace(text)
 }
 
 // queryParamName returns the decoded, lowercased name of a raw query
