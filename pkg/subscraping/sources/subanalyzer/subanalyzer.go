@@ -9,9 +9,9 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping"
@@ -26,7 +26,67 @@ const (
 	baseURL = "https://subanalyzer.com"
 	// pageSize is the API's largest page.
 	pageSize = 200
+	// maxHold is the longest a key rests after one 429, and how long it rests
+	// when the 429 names no time. The API's own times run to the end of the
+	// day or of the month, so a long-lived process asks once an hour instead,
+	// and finds a reset or newly bought domains at the cost of one request.
+	maxHold = time.Hour
 )
+
+// errHeld is a 429 for a key that was resting already: another run got the
+// same answer first and reported it.
+var errHeld = errors.New("the key got a 429 that was already reported")
+
+// held records, for each API key that got a 429, the time it rests until. The
+// API answers 429 once the account's monthly domains are used up or the key
+// has made its requests for the day, and every other domain would get the
+// same answer. A domain list builds a new Source for each domain
+// (passive.NewWithProviderConfig), so the record is kept per key for the
+// whole process, not on the Source: the first 429 is reported once, and no
+// later domain sends that key again while it rests.
+var held = holds{until: make(map[string]time.Time)}
+
+type holds struct {
+	mu    sync.Mutex
+	until map[string]time.Time
+}
+
+// free returns the keys that are not resting after a 429.
+func (h *holds) free(keys []string) []string {
+	now := time.Now()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	free := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if until, ok := h.until[key]; ok {
+			if now.Before(until) {
+				continue
+			}
+			delete(h.until, key)
+		}
+		free = append(free, key)
+	}
+	return free
+}
+
+// hold rests key for the 429's Retry-After seconds, and for no longer than
+// maxHold. It returns how long the key rests, and false when the key was
+// resting already, which means another run got and reported the same answer
+// first.
+func (h *holds) hold(key, retryAfter string) (time.Duration, bool) {
+	wait := maxHold
+	if seconds, err := strconv.Atoi(strings.TrimSpace(retryAfter)); err == nil && seconds >= 0 && seconds < int(maxHold/time.Second) {
+		wait = time.Duration(seconds) * time.Second
+	}
+	now := time.Now()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if until, ok := h.until[key]; ok && now.Before(until) {
+		return until.Sub(now), false
+	}
+	h.until[key] = now.Add(wait)
+	return wait, true
+}
 
 type scan struct {
 	ID string `json:"id"`
@@ -44,11 +104,6 @@ type Source struct {
 	mu      sync.Mutex
 	stats   subscraping.Statistics
 	apiKeys []string
-	// limited is set by the first 429 every key got. The API answers 429
-	// once the account's monthly domains are used up or the key has made its
-	// requests for the day, and every later domain of the run would get the
-	// same answer, so the source reports it once and stops asking.
-	limited atomic.Bool
 }
 
 // Run function returns all subdomains found with the service
@@ -73,7 +128,10 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			stats.Skipped = true
 			return
 		}
-		if s.limited.Load() {
+		// Keys resting after a 429 are left out. With none left there is
+		// nothing to ask, and the 429 was reported when it came.
+		keys = subscraping.NewKeyRing(held.free(apiKeys))
+		if keys.Empty() {
 			return
 		}
 
@@ -89,7 +147,11 @@ func (s *Source) enumerate(ctx context.Context, domain string, keys *subscraping
 	var latest scan
 	found, err := s.getJSON(ctx, baseURL+"/api/v1/domains/"+url.PathEscape(domain), keys, session, stats, &latest)
 	if err != nil {
-		s.fail(ctx, results, fmt.Errorf("latest scan: %w", err), stats)
+		// Nothing was listed for the domain yet, so a 429 that is already
+		// reported is not said again for every domain that was under way.
+		if !errors.Is(err, errHeld) {
+			s.trySendError(ctx, results, fmt.Errorf("latest scan: %w", err), stats)
+		}
 		return
 	}
 	if !found || latest.ID == "" {
@@ -102,7 +164,8 @@ func (s *Source) enumerate(ctx context.Context, domain string, keys *subscraping
 		var page subdomainPage
 		found, err := s.getJSON(ctx, pageURL, keys, session, stats, &page)
 		if err != nil {
-			s.fail(ctx, results, fmt.Errorf("subdomains: %w", err), stats)
+			// Reported even when it is errHeld: this domain's listing stopped short.
+			s.trySendError(ctx, results, fmt.Errorf("subdomains: %w", err), stats)
 			return
 		}
 		if !found {
@@ -134,45 +197,56 @@ func (s *Source) enumerate(ctx context.Context, domain string, keys *subscraping
 	}
 }
 
-// fail reports err, unless it is a 429 after the first: the first 429 marks
-// the source limited, so the rest of the run skips it, and is the one error
-// the run shows for it.
-func (s *Source) fail(ctx context.Context, results chan<- subscraping.Result, err error, stats *subscraping.Statistics) {
-	var statusErr *subscraping.StatusCodeError
-	if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusTooManyRequests {
-		if !s.limited.CompareAndSwap(false, true) {
-			return
-		}
-		err = fmt.Errorf("%w: the account's monthly domains or the key's daily requests are used up, so the rest of this run skips subanalyzer", err)
-	}
-	s.trySendError(ctx, results, err, stats)
-}
-
 // getJSON sends one keyed GET and decodes the answer into out. A 404 is not an
 // error: it reports false, and the caller decides what the missing resource
 // means.
+//
+// Every key that gets a 429 is put on hold as the answer arrives, whichever
+// answer the last key tried gets, because KeyRing.Do returns only that last
+// one. The first 429 a key gets comes back with the reason and how long the
+// key rests; a 429 for a key that was resting already comes back as errHeld.
 func (s *Source) getJSON(ctx context.Context, requestURL string, keys *subscraping.KeyRing[string], session *subscraping.Session, stats *subscraping.Statistics, out any) (bool, error) {
+	var limit error
 	resp, err := keys.Do(session, func(key string) (*http.Response, error) {
 		stats.Requests++
-		return session.Get(ctx, requestURL, "", map[string]string{
+		resp, err := session.Get(ctx, requestURL, "", map[string]string{
 			"Accept":        "application/json",
 			"Authorization": "Bearer " + key,
 		})
+		if resp != nil && resp.StatusCode == http.StatusTooManyRequests {
+			if wait, first := held.hold(key, resp.Header.Get("Retry-After")); first {
+				limit = fmt.Errorf("the account's monthly domains or the key's daily requests are used up, so subanalyzer does not use this key for the next %s", wait)
+			}
+		}
+		return resp, err
 	})
 	// A non-200 reply comes back as a response and an error together, so the
 	// body is released before the error is looked at.
 	defer session.DiscardHTTPResponse(resp)
-	if err != nil {
-		var statusErr *subscraping.StatusCodeError
-		if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusNotFound {
-			return false, nil
+	if err == nil {
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			return false, err
 		}
-		return false, err
+		return true, nil
 	}
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return false, err
+
+	var statusErr *subscraping.StatusCodeError
+	if errors.As(err, &statusErr) {
+		switch statusErr.StatusCode {
+		case http.StatusNotFound:
+			return false, nil
+		case http.StatusTooManyRequests:
+			if limit == nil {
+				return false, errHeld
+			}
+			return false, fmt.Errorf("%w: %w", err, limit)
+		}
 	}
-	return true, nil
+	if limit != nil {
+		// A key ran out and the next one failed in another way: say both.
+		return false, fmt.Errorf("%w (an earlier key got 429: %w)", err, limit)
+	}
+	return false, err
 }
 
 // apiSession returns a copy of session whose client follows a redirect only

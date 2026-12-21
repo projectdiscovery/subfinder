@@ -2,9 +2,13 @@ package subanalyzer
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -129,37 +133,226 @@ func TestSourceRunReportsRejectedKey(t *testing.T) {
 	}
 }
 
-func TestSourceStopsAfterTheFirst429(t *testing.T) {
-	requests := 0
-	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		requests++
-		return reply(http.StatusTooManyRequests, `{"detail":"Reading another new domain this month counts as one of the 100 domains your plan includes, and those are used.","code":"DOMAIN_LIMIT_REACHED"}`), nil
-	})
+// freshHolds empties the record of held keys, which outlives a Source, for
+// the test and again after it.
+func freshHolds(t *testing.T) {
+	t.Helper()
+	reset := func() {
+		held.mu.Lock()
+		defer held.mu.Unlock()
+		clear(held.until)
+	}
+	reset()
+	t.Cleanup(reset)
+}
+
+// limited is the API's 429. retryAfter is its Retry-After header, or "" for none.
+func limited(retryAfter string) *http.Response {
+	resp := reply(http.StatusTooManyRequests, `{"detail":"Reading another new domain this month counts as one of the 100 domains your plan includes, and those are used.","code":"DOMAIN_LIMIT_REACHED"}`)
+	if retryAfter != "" {
+		resp.Header.Set("Retry-After", retryAfter)
+	}
+	return resp
+}
+
+// newSource returns a Source as a domain-list run builds one for each domain:
+// new, with the configured keys.
+func newSource(keys ...string) *Source {
 	source := &Source{}
-	source.AddApiKeys([]string{"key-one", "key-two"})
+	source.AddApiKeys(keys)
+	return source
+}
+
+func bearer(req *http.Request) string {
+	return strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
+}
+
+func TestSourceHoldsKeysForLaterDomains(t *testing.T) {
+	freshHolds(t)
+	requests := 0
+	transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		requests++
+		return limited("86400"), nil
+	})
 	session := newTestSession(t, "example.com", transport)
 
-	values, errs := collect(t, source, session)
+	values, errs := collect(t, newSource("key-one", "key-two"), session)
 	if len(values) != 0 || len(errs) != 1 {
 		t.Fatalf("first domain: values = %v, errors = %v; want one error", values, errs)
 	}
-	if !strings.Contains(errs[0].Error(), "429") || !strings.Contains(errs[0].Error(), "skips subanalyzer") {
-		t.Errorf("error = %q, want the 429 and that the run skips the source", errs[0])
+	if !strings.Contains(errs[0].Error(), "429") || !strings.Contains(errs[0].Error(), "does not use this key for the next") {
+		t.Errorf("error = %q, want the 429 and that the key rests", errs[0])
 	}
 	// Both keys were tried before the source gave up.
 	if requests != 2 {
 		t.Errorf("requests = %d, want 2", requests)
 	}
 
-	values, errs = collect(t, source, session)
+	// The next domain gets a Source of its own, and still sends nothing.
+	later := newSource("key-one", "key-two")
+	values, errs = collect(t, later, session)
 	if len(values) != 0 || len(errs) != 0 {
 		t.Errorf("later domain: values = %v, errors = %v; want neither", values, errs)
 	}
 	if requests != 2 {
 		t.Errorf("requests after the limit = %d, want none", requests-2)
 	}
-	if source.Statistics().Skipped {
+	if later.Statistics().Skipped {
 		t.Error("Statistics().Skipped = true, want false: the source has a key")
+	}
+}
+
+func TestSourceReportsOne429ForDomainsUnderWay(t *testing.T) {
+	freshHolds(t)
+	const domains = 8
+	var arrived sync.WaitGroup
+	arrived.Add(domains)
+	release := make(chan struct{})
+	// Every domain's request is in flight before the first 429 comes back.
+	transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		arrived.Done()
+		<-release
+		return limited("86400"), nil
+	})
+	sessions := make([]*subscraping.Session, domains)
+	for i := range sessions {
+		sessions[i] = newTestSession(t, "example.com", transport)
+	}
+
+	var reported atomic.Int32
+	var done sync.WaitGroup
+	for _, session := range sessions {
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			_, errs := collect(t, newSource("test-key"), session)
+			reported.Add(int32(len(errs)))
+		}()
+	}
+	arrived.Wait()
+	close(release)
+	done.Wait()
+
+	if got := reported.Load(); got != 1 {
+		t.Errorf("errors across %d domains = %d, want 1", domains, got)
+	}
+}
+
+func TestSourceUsesAKeyThatIsNotHeld(t *testing.T) {
+	freshHolds(t)
+	var asked []string
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		asked = append(asked, bearer(req))
+		if bearer(req) == "spent-key" {
+			return limited("86400"), nil
+		}
+		switch req.URL.Path {
+		case "/api/v1/domains/example.com":
+			return reply(http.StatusOK, `{"id":"`+scanID+`"}`), nil
+		default:
+			return reply(http.StatusOK, `{"next":null,"results":[{"subdomain":"api.example.com"}]}`), nil
+		}
+	})
+	session := newTestSession(t, "example.com", transport)
+
+	source := newSource("spent-key")
+	if values, errs := collect(t, source, session); len(values) != 0 || len(errs) != 1 {
+		t.Fatalf("spent key: values = %v, errors = %v; want one error", values, errs)
+	}
+
+	// The same Source is given another key, as a second passive.New does.
+	source.AddApiKeys([]string{"fresh-key"})
+	if values, errs := collect(t, source, session); len(values) != 1 || len(errs) != 0 {
+		t.Errorf("fresh key: values = %v, errors = %v; want one subdomain", values, errs)
+	}
+
+	// With both configured, only the key that is not held is sent.
+	asked = nil
+	if values, errs := collect(t, newSource("spent-key", "fresh-key"), session); len(values) != 1 || len(errs) != 0 {
+		t.Errorf("both keys: values = %v, errors = %v; want one subdomain", values, errs)
+	}
+	if slices.Contains(asked, "spent-key") {
+		t.Errorf("keys sent = %v, want only fresh-key", asked)
+	}
+}
+
+func TestSourceHoldsAKeyWhenTheNextKeyIsRejected(t *testing.T) {
+	freshHolds(t)
+	var asked []string
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		asked = append(asked, bearer(req))
+		if bearer(req) == "spent-key" {
+			// No Retry-After: the key rests for maxHold.
+			return limited(""), nil
+		}
+		return reply(http.StatusUnauthorized, `{"detail":"Invalid API key.","code":"INVALID_API_KEY"}`), nil
+	})
+	session := newTestSession(t, "example.com", transport)
+
+	// The ring starts at either key, so the last answer is the 429 or the 401.
+	// The 429 is reported both ways.
+	values, errs := collect(t, newSource("spent-key", "wrong-key"), session)
+	if len(values) != 0 || len(errs) != 1 {
+		t.Fatalf("first domain: values = %v, errors = %v; want one error", values, errs)
+	}
+	if !strings.Contains(errs[0].Error(), "does not use this key for the next") {
+		t.Errorf("error = %q, want it to say the spent key rests", errs[0])
+	}
+	if len(asked) != 2 {
+		t.Errorf("keys sent = %v, want both", asked)
+	}
+
+	// The spent key rests; the rejected one is still sent and reported.
+	asked = nil
+	values, errs = collect(t, newSource("spent-key", "wrong-key"), session)
+	if len(values) != 0 || len(errs) != 1 || !strings.Contains(errs[0].Error(), "401") {
+		t.Errorf("later domain: values = %v, errors = %v; want the 401", values, errs)
+	}
+	if !slices.Equal(asked, []string{"wrong-key"}) {
+		t.Errorf("keys sent = %v, want only wrong-key", asked)
+	}
+}
+
+func TestSourceAsksAgainOnceRetryAfterHasPassed(t *testing.T) {
+	freshHolds(t)
+	requests := 0
+	transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		requests++
+		return limited("0"), nil
+	})
+	session := newTestSession(t, "example.com", transport)
+
+	for domain := 1; domain <= 2; domain++ {
+		if values, errs := collect(t, newSource("test-key"), session); len(values) != 0 || len(errs) != 1 {
+			t.Errorf("domain %d: values = %v, errors = %v; want one error", domain, values, errs)
+		}
+		if requests != domain {
+			t.Errorf("requests after domain %d = %d, want %d", domain, requests, domain)
+		}
+	}
+}
+
+func TestSourceReportsAListingCutShortByAHeldKey(t *testing.T) {
+	freshHolds(t)
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.RequestURI() {
+		case "/api/v1/domains/example.com":
+			return reply(http.StatusOK, `{"id":"`+scanID+`"}`), nil
+		case "/api/v1/scans/" + scanID + "/subdomains?limit=200":
+			return reply(http.StatusOK, `{"next":"https://subanalyzer.com/api/v1/scans/`+scanID+`/subdomains?cursor=abc&limit=200",`+
+				`"results":[{"subdomain":"api.example.com"}]}`), nil
+		}
+		// Another domain's request got the key's 429 first and reported it.
+		held.hold("test-key", "86400")
+		return limited("86400"), nil
+	})
+
+	values, errs := collect(t, newSource("test-key"), newTestSession(t, "example.com", transport))
+	if len(values) != 1 || len(errs) != 1 {
+		t.Fatalf("values = %v, errors = %v; want one of each", values, errs)
+	}
+	if !errors.Is(errs[0], errHeld) {
+		t.Errorf("error = %q, want errHeld", errs[0])
 	}
 }
 
