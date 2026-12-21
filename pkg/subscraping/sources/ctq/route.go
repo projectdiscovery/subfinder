@@ -26,6 +26,8 @@ func cleanDomain(raw string) string {
 	return strings.TrimRight(s, ".")
 }
 
+// reverseCodepoints reverses a UTF-8 string rune-by-rune (bit-exact match with
+// DuckDB reverse() and the C++/Go ctq implementations).
 func reverseCodepoints(s string) string {
 	runes := []rune(s)
 	for i, j := 0, len(runes)-1; i < j; i, j = i+1, j-1 {
@@ -34,7 +36,7 @@ func reverseCodepoints(s string) string {
 	return string(runes)
 }
 
-func routeDomain(domain string) (routeInfo, error) {
+func routeDomain(domain string) routeInfo {
 	clean := cleanDomain(domain)
 	rev := reverseCodepoints(clean)
 	dot1 := strings.IndexByte(rev, '.')
@@ -49,11 +51,7 @@ func routeDomain(domain string) (routeInfo, error) {
 			rootKey = rev[:dot1+1+dot2]
 		}
 	}
-	h := md5.New()
-	if _, err := h.Write([]byte(rootKey)); err != nil {
-		return routeInfo{}, fmt.Errorf("hash shard root key: %w", err)
-	}
-	sid := int(h.Sum(nil)[0])
+	sid := int(md5.Sum([]byte(rootKey))[0])
 	return routeInfo{
 		cleanDomain: clean,
 		revDomain:   rev,
@@ -62,5 +60,5 @@ func routeDomain(domain string) (routeInfo, error) {
 		rootKey:     rootKey,
 		shardID:     sid,
 		shardPath:   fmt.Sprintf("%s/data/shard-%03d.parquet", defaultMainBasePrefix, sid),
-	}, nil
+	}
 }

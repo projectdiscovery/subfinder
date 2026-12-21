@@ -24,15 +24,15 @@ import (
 
 const (
 	defaultHFMainResolveURL = "https://huggingface.co/datasets/miniopendata/tls-ct/resolve/main"
-	footerPrefetchWindow    = 1310720
-	maxFull200Bytes         = 4 * 1024 * 1024
-	maxColumnChunkBytes     = 32 * 1024 * 1024
-	maxRAMShards            = 64
-	userAgent               = "ctq/subfinder (miniopendata-tls-ct; +https://huggingface.co/datasets/miniopendata/tls-ct)"
+	// 1.25 MiB covers ~939 KiB main data shard footers in a single RTT.
+	footerPrefetchWindow = 1310720
+	maxFull200Bytes      = 4 * 1024 * 1024
+	maxColumnChunkBytes  = 32 * 1024 * 1024
+	maxRAMShards         = 64
+	userAgent            = "ctq/subfinder (miniopendata-tls-ct; +https://huggingface.co/datasets/miniopendata/tls-ct)"
 )
 
 type cachedShard struct {
-	commit        string
 	pinnedBaseURL string
 	totalSize     int64
 	tailStart     int64
@@ -80,12 +80,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			close(results)
 		}(time.Now())
 
-		ri, err := routeDomain(domain)
-		if err != nil {
-			results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
-			stats.Errors++
-			return
-		}
+		ri := routeDomain(domain)
 		if ri.cleanDomain == "" {
 			return
 		}
@@ -93,8 +88,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 		rc := s.newRangeClient(session, resolveBaseURL(), selectToken(apiKeys))
 		shard, fromCache, finalURL, err := rc.getShardTail(ctx, ri.shardPath, &stats)
 		if err != nil {
-			results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
-			stats.Errors++
+			s.sendError(ctx, results, &stats, err)
 			return
 		}
 
@@ -116,8 +110,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			parquet.SkipBloomFilters(true),
 		)
 		if err != nil {
-			results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: fmt.Errorf("open parquet %s: %w", ri.shardPath, err)}
-			stats.Errors++
+			s.sendError(ctx, results, &stats, fmt.Errorf("open parquet %s: %w", ri.shardPath, err))
 			return
 		}
 		if !fromCache {
@@ -126,12 +119,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 
 		revCol := findColumnIndex(pf.Schema(), "rev_domain")
 		if revCol < 0 {
-			results <- subscraping.Result{
-				Source: s.Name(),
-				Type:   subscraping.Error,
-				Error:  fmt.Errorf("parquet shard %s lacks rev_domain column", ri.shardPath),
-			}
-			stats.Errors++
+			s.sendError(ctx, results, &stats, fmt.Errorf("parquet shard %s lacks rev_domain column", ri.shardPath))
 			return
 		}
 
@@ -144,8 +132,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			}
 			done, err := s.scanRowGroup(ctx, ra, ri, revCol, rg, metaRGs[rgIdx], seen, session, results, &stats)
 			if err != nil {
-				results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
-				stats.Errors++
+				s.sendError(ctx, results, &stats, err)
 				return
 			}
 			if done {
@@ -155,6 +142,14 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 	}()
 
 	return results
+}
+
+func (s *Source) sendError(ctx context.Context, results chan<- subscraping.Result, stats *subscraping.Statistics, err error) {
+	select {
+	case results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}:
+		stats.Errors++
+	case <-ctx.Done():
+	}
 }
 
 func findColumnIndex(schema *parquet.Schema, name string) int {
@@ -716,7 +711,6 @@ func (rc *rangeClient) getShardTail(ctx context.Context, relPath string, stats *
 		finalURL = resp.Request.URL.String()
 	}
 	cs := cachedShard{
-		commit:        commit,
 		pinnedBaseURL: pinBaseURLToCommit(rc.baseURL, commit),
 		totalSize:     totalSz,
 		tailStart:     tailStart,

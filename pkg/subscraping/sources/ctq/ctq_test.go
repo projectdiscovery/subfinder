@@ -49,8 +49,7 @@ func newTestSession(t *testing.T, domain string, rt http.RoundTripper) *subscrap
 }
 
 func TestRouteDomain(t *testing.T) {
-	wantExample, err := routeDomain("www.example.com")
-	require.NoError(t, err)
+	wantExample := routeDomain("www.example.com")
 
 	tests := []struct {
 		input       string
@@ -83,8 +82,7 @@ func TestRouteDomain(t *testing.T) {
 	}
 
 	for _, tc := range tests {
-		ri, err := routeDomain(tc.input)
-		require.NoError(t, err)
+		ri := routeDomain(tc.input)
 		assert.Equal(t, tc.wantClean, ri.cleanDomain)
 		assert.Equal(t, tc.wantRev, ri.revDomain)
 		assert.Equal(t, tc.wantRootKey, ri.rootKey)
@@ -183,8 +181,7 @@ func TestSource_ZoneMapPruningAndExtraction(t *testing.T) {
 		{"moc.zzzzz.foo"},
 	})
 
-	ri, err := routeDomain("example.com")
-	require.NoError(t, err)
+	ri := routeDomain("example.com")
 	wantPath := "/" + ri.shardPath
 	var reqCount atomic.Int32
 
