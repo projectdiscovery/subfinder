@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping"
@@ -18,8 +19,9 @@ import (
 
 // SubAnalyzer's public API (https://subanalyzer.com/docs/api). The source reads
 // the newest scan SubAnalyzer already holds for the domain and pages through
-// its subdomains. It never starts a scan, so a run costs the account none of
-// its scan allowance.
+// its subdomains. It never starts a scan, but reading a scan the account did
+// not start counts that domain toward the account's monthly domain allowance,
+// once a month, as starting a scan of it would.
 const (
 	baseURL = "https://subanalyzer.com"
 	// pageSize is the API's largest page.
@@ -42,6 +44,11 @@ type Source struct {
 	mu      sync.Mutex
 	stats   subscraping.Statistics
 	apiKeys []string
+	// limited is set by the first 429 every key got. The API answers 429
+	// once the account's monthly domains are used up or the key has made its
+	// requests for the day, and every later domain of the run would get the
+	// same answer, so the source reports it once and stops asking.
+	limited atomic.Bool
 }
 
 // Run function returns all subdomains found with the service
@@ -66,6 +73,9 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			stats.Skipped = true
 			return
 		}
+		if s.limited.Load() {
+			return
+		}
 
 		s.enumerate(ctx, strings.ToLower(domain), keys, apiSession(session), results, &stats)
 	}()
@@ -79,7 +89,7 @@ func (s *Source) enumerate(ctx context.Context, domain string, keys *subscraping
 	var latest scan
 	found, err := s.getJSON(ctx, baseURL+"/api/v1/domains/"+url.PathEscape(domain), keys, session, stats, &latest)
 	if err != nil {
-		s.trySendError(ctx, results, fmt.Errorf("latest scan: %w", err), stats)
+		s.fail(ctx, results, fmt.Errorf("latest scan: %w", err), stats)
 		return
 	}
 	if !found || latest.ID == "" {
@@ -92,7 +102,7 @@ func (s *Source) enumerate(ctx context.Context, domain string, keys *subscraping
 		var page subdomainPage
 		found, err := s.getJSON(ctx, pageURL, keys, session, stats, &page)
 		if err != nil {
-			s.trySendError(ctx, results, fmt.Errorf("subdomains: %w", err), stats)
+			s.fail(ctx, results, fmt.Errorf("subdomains: %w", err), stats)
 			return
 		}
 		if !found {
@@ -122,6 +132,20 @@ func (s *Source) enumerate(ctx context.Context, domain string, keys *subscraping
 		}
 		pageURL = next
 	}
+}
+
+// fail reports err, unless it is a 429 after the first: the first 429 marks
+// the source limited, so the rest of the run skips it, and is the one error
+// the run shows for it.
+func (s *Source) fail(ctx context.Context, results chan<- subscraping.Result, err error, stats *subscraping.Statistics) {
+	var statusErr *subscraping.StatusCodeError
+	if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusTooManyRequests {
+		if !s.limited.CompareAndSwap(false, true) {
+			return
+		}
+		err = fmt.Errorf("%w: the account's monthly domains or the key's daily requests are used up, so the rest of this run skips subanalyzer", err)
+	}
+	s.trySendError(ctx, results, err, stats)
 }
 
 // getJSON sends one keyed GET and decodes the answer into out. A 404 is not an
@@ -222,8 +246,11 @@ func (s *Source) Name() string {
 	return "subanalyzer"
 }
 
-// IsDefault reports whether the source runs without being selected. It does
-// once a key is configured: a read spends none of the account's scans.
+// IsDefault reports whether the source runs without being selected. It does,
+// but only once a SubAnalyzer key is configured. Each domain it reads from a
+// scan the account did not start counts toward the account's monthly domain
+// allowance, once a month (until 2027-01-20 the first 500 domains a day are
+// free), and the API answers 429 when that allowance is used up.
 func (s *Source) IsDefault() bool {
 	return true
 }

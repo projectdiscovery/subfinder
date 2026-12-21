@@ -129,6 +129,54 @@ func TestSourceRunReportsRejectedKey(t *testing.T) {
 	}
 }
 
+func TestSourceStopsAfterTheFirst429(t *testing.T) {
+	requests := 0
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requests++
+		return reply(http.StatusTooManyRequests, `{"detail":"Reading another new domain this month counts as one of the 100 domains your plan includes, and those are used.","code":"DOMAIN_LIMIT_REACHED"}`), nil
+	})
+	source := &Source{}
+	source.AddApiKeys([]string{"key-one", "key-two"})
+	session := newTestSession(t, "example.com", transport)
+
+	values, errs := collect(t, source, session)
+	if len(values) != 0 || len(errs) != 1 {
+		t.Fatalf("first domain: values = %v, errors = %v; want one error", values, errs)
+	}
+	if !strings.Contains(errs[0].Error(), "429") || !strings.Contains(errs[0].Error(), "skips subanalyzer") {
+		t.Errorf("error = %q, want the 429 and that the run skips the source", errs[0])
+	}
+	// Both keys were tried before the source gave up.
+	if requests != 2 {
+		t.Errorf("requests = %d, want 2", requests)
+	}
+
+	values, errs = collect(t, source, session)
+	if len(values) != 0 || len(errs) != 0 {
+		t.Errorf("later domain: values = %v, errors = %v; want neither", values, errs)
+	}
+	if requests != 2 {
+		t.Errorf("requests after the limit = %d, want none", requests-2)
+	}
+	if source.Statistics().Skipped {
+		t.Error("Statistics().Skipped = true, want false: the source has a key")
+	}
+}
+
+func TestSourceRunReportsOtherErrorsEveryTime(t *testing.T) {
+	transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return reply(http.StatusInternalServerError, `{"detail":"Server error","code":"SERVER_ERROR"}`), nil
+	})
+	source := &Source{}
+	source.AddApiKeys([]string{"test-key"})
+	session := newTestSession(t, "example.com", transport)
+	for run := 1; run <= 2; run++ {
+		if _, errs := collect(t, source, session); len(errs) != 1 {
+			t.Errorf("run %d: errors = %v, want one", run, errs)
+		}
+	}
+}
+
 func TestSourceRunRefusesForeignNextLink(t *testing.T) {
 	var hosts []string
 	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
