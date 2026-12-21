@@ -143,7 +143,7 @@ func (s *Source) enumerate(ctx context.Context, searchURL string, domainRegexp *
 			if resp != nil && resp.StatusCode == http.StatusOK {
 				scanner := bufio.NewScanner(resp.Body)
 				// Minified files can hold lines over the 64KB default.
-				scanner.Buffer(nil, 10*1024*1024)
+				scanner.Buffer(nil, 10*1024*1024+1)
 				for scanner.Scan() {
 					line := scanner.Text()
 					if line == "" {

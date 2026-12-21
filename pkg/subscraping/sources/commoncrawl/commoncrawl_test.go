@@ -64,7 +64,7 @@ func run(t *testing.T, handler http.HandlerFunc) (subs []string, errs []error) {
 }
 
 // A read that stops early must be reported, or the partial result looks complete.
-var truncatedBody = "https://a.example.com/\n" + strings.Repeat("x", 70*1024) + "\nhttps://b.example.com/\n"
+var truncatedBody = "https://a.example.com/\n" + strings.Repeat("x", 10*1024*1024+1) + "\nhttps://b.example.com/\n"
 
 func TestCommoncrawlReportsReadError(t *testing.T) {
 	subs, errs := run(t, func(w http.ResponseWriter, r *http.Request) {
@@ -77,4 +77,35 @@ func TestCommoncrawlReportsReadError(t *testing.T) {
 	assert.Equal(t, []string{"a.example.com"}, subs)
 	require.Len(t, errs, 1)
 	assert.ErrorIs(t, errs[0], bufio.ErrTooLong)
+}
+
+// An archived URL can be longer than bufio.Scanner's 64KB default and must not
+// stop the rest of the response from being read.
+func TestCommoncrawlReadsPastLongLines(t *testing.T) {
+	body := "https://long.example.com/?q=" + strings.Repeat("x", 100*1024) + "\nhttps://after.example.com/\n"
+	subs, errs := run(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/collinfo.json" {
+			_, _ = fmt.Fprintf(w, `[{"id":"CC-MAIN-%d-01","cdx-api":"https://index.commoncrawl.org/CC-MAIN-%d-01-index"}]`, year, year)
+			return
+		}
+		_, _ = fmt.Fprint(w, body)
+	})
+	assert.Empty(t, errs)
+	assert.Equal(t, []string{"long.example.com", "after.example.com"}, subs)
+}
+
+// A line of exactly 10 MiB of content must still be read, with room left for
+// its newline in the scanner buffer.
+func TestCommoncrawlReadsLineAtLimit(t *testing.T) {
+	prefix := "https://long.example.com/?q="
+	body := prefix + strings.Repeat("/", 10*1024*1024-len(prefix)) + "\nhttps://after.example.com/\n"
+	subs, errs := run(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/collinfo.json" {
+			_, _ = fmt.Fprintf(w, `[{"id":"CC-MAIN-%d-01","cdx-api":"https://index.commoncrawl.org/CC-MAIN-%d-01-index"}]`, year, year)
+			return
+		}
+		_, _ = fmt.Fprint(w, body)
+	})
+	assert.Empty(t, errs)
+	assert.Equal(t, []string{"long.example.com", "after.example.com"}, subs)
 }
