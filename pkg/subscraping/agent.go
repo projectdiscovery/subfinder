@@ -111,14 +111,31 @@ func checkSourceRedirect(req *http.Request, via []*http.Request) error {
 	if isDomainOrSubdomain(req.URL.Hostname(), via[0].URL.Hostname()) {
 		return nil
 	}
-	names, _ := via[0].Context().Value(sourceHeadersKey{}).([]string)
-	for _, name := range names {
-		if _, ok := redirectSafeHeaders[http.CanonicalHeaderKey(name)]; ok {
-			continue
-		}
-		req.Header.Del(name)
+	if carriesSourceKey(via[0]) {
+		// Stop here and hand back the redirect response: the key must not
+		// reach another host, and Referer would give away a query key.
+		return http.ErrUseLastResponse
 	}
 	return nil
+}
+
+// carriesSourceKey reports whether the request holds a source key, in a header
+// the source set or in a credential query parameter of its URL.
+func carriesSourceKey(req *http.Request) bool {
+	names, _ := req.Context().Value(sourceHeadersKey{}).([]string)
+	for _, name := range names {
+		if _, ok := redirectSafeHeaders[http.CanonicalHeaderKey(name)]; !ok {
+			return true
+		}
+	}
+	rawURL := req.URL.String()
+	if redactQueryCredentials(rawURL) != rawURL {
+		return true
+	}
+	if redact, ok := req.Context().Value(CtxRedactURLArg).(func(string) string); ok && redact(rawURL) != rawURL {
+		return true
+	}
+	return false
 }
 
 // redirectSafeHeaders describe the request or its body and carry no

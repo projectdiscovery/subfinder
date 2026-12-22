@@ -78,9 +78,23 @@ func TestSourceHeadersStayOnTheRequestHost(t *testing.T) {
 	require.Equal(t, []string{"s3cr3t", "s3cr3t"}, origin.get(), "a same-host redirect keeps the header")
 
 	resp, err = session.Get(ctx, originServer.URL+"/cross", "", headers)
+	var statusErr *StatusCodeError
+	require.ErrorAs(t, err, &statusErr)
+	require.Equal(t, http.StatusFound, statusErr.StatusCode, "the redirect is returned, not followed")
+	session.DiscardHTTPResponse(resp)
+	require.Empty(t, other.get(), "the other host must not be contacted with the API key")
+
+	// A key in the URL query is held back the same way, Referer included.
+	resp, err = session.SimpleGet(ctx, originServer.URL+"/cross?key=s3cr3t")
+	require.ErrorAs(t, err, &statusErr)
+	session.DiscardHTTPResponse(resp)
+	require.Empty(t, other.get(), "a query key must not reach the other host")
+
+	// A request without a key still follows a redirect to another host.
+	resp, err = session.SimpleGet(ctx, originServer.URL+"/cross")
 	require.NoError(t, err)
 	session.DiscardHTTPResponse(resp)
-	require.Equal(t, []string{""}, other.get(), "the other host must not receive the API key")
+	require.Equal(t, []string{""}, other.get())
 }
 
 // otherHostURL is server's URL with its host name replaced by other.test,
@@ -94,8 +108,8 @@ func otherHostURL(t *testing.T, server *httptest.Server, path string) string {
 	return u.String()
 }
 
-// A 307 to another host resends the body, so Content-Type stays with it while
-// the API key header is dropped.
+// A 307 to another host resends the body, so Content-Type stays with it when
+// the request holds no key.
 func TestCrossHostRedirectKeepsContentType(t *testing.T) {
 	type seen struct{ key, contentType, body string }
 	got := make(chan seen, 1)
@@ -111,7 +125,7 @@ func TestCrossHostRedirectKeepsContentType(t *testing.T) {
 
 	session, ctx := newConnectionTestSession(t)
 	routeHost(t, session, "other.test", otherServer)
-	headers := map[string]string{"X-API-Key": "s3cr3t", "Content-Type": "application/json"}
+	headers := map[string]string{"Content-Type": "application/json"}
 	resp, err := session.Post(ctx, originServer.URL+"/search", "", headers, strings.NewReader(`{"q":"x"}`))
 	require.NoError(t, err)
 	session.DiscardHTTPResponse(resp)
