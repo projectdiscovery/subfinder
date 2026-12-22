@@ -303,6 +303,33 @@ func isIP(s string) bool {
 	if host, _, err := net.SplitHostPort(s); err == nil {
 		s = host
 	}
-	_, err := netip.ParseAddr(strings.Trim(s, "[]"))
-	return err == nil
+	s = strings.Trim(s, "[]")
+	if _, err := netip.ParseAddr(s); err == nil {
+		return true
+	}
+	return isLegacyIPv4(s)
+}
+
+// isLegacyIPv4 reports whether s is an IPv4 address in a form common tools
+// accept but netip.ParseAddr rejects, such as zero-padded octets, 127.1, or a
+// single 32-bit integer.
+func isLegacyIPv4(s string) bool {
+	parts := strings.Split(s, ".")
+	if len(parts) > 4 {
+		return false
+	}
+	lastBits := 32 - 8*(len(parts)-1)
+	for i, part := range parts {
+		if part == "" {
+			return false
+		}
+		bits := 8
+		if i == len(parts)-1 {
+			bits = lastBits
+		}
+		if _, err := strconv.ParseUint(part, 10, bits); err != nil {
+			return false
+		}
+	}
+	return true
 }
