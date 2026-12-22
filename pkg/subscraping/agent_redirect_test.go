@@ -2,9 +2,11 @@ package subscraping
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -61,7 +63,7 @@ func TestSourceHeadersStayOnTheRequestHost(t *testing.T) {
 		case "/same":
 			http.Redirect(w, r, "/done", http.StatusFound)
 		case "/cross":
-			http.Redirect(w, r, "http://other.test"+strings.TrimPrefix(otherServer.URL, "http://127.0.0.1")+"/stolen", http.StatusFound)
+			http.Redirect(w, r, otherHostURL(t, otherServer, "/stolen"), http.StatusFound)
 		}
 	}))
 	t.Cleanup(originServer.Close)
@@ -81,6 +83,41 @@ func TestSourceHeadersStayOnTheRequestHost(t *testing.T) {
 	require.Equal(t, []string{""}, other.get(), "the other host must not receive the API key")
 }
 
+// otherHostURL is server's URL with its host name replaced by other.test,
+// which routeHost sends to server.
+func otherHostURL(t *testing.T, server *httptest.Server, path string) string {
+	t.Helper()
+	u, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	u.Host = net.JoinHostPort("other.test", u.Port())
+	u.Path = path
+	return u.String()
+}
+
+// A 307 to another host resends the body, so Content-Type stays with it while
+// the API key header is dropped.
+func TestCrossHostRedirectKeepsContentType(t *testing.T) {
+	type seen struct{ key, contentType, body string }
+	got := make(chan seen, 1)
+	otherServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		got <- seen{r.Header.Get("X-Api-Key"), r.Header.Get("Content-Type"), string(body)}
+	}))
+	t.Cleanup(otherServer.Close)
+	originServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, otherHostURL(t, otherServer, "/moved"), http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(originServer.Close)
+
+	session, ctx := newConnectionTestSession(t)
+	routeHost(t, session, "other.test", otherServer)
+	headers := map[string]string{"X-API-Key": "s3cr3t", "Content-Type": "application/json"}
+	resp, err := session.Post(ctx, originServer.URL+"/search", "", headers, strings.NewReader(`{"q":"x"}`))
+	require.NoError(t, err)
+	session.DiscardHTTPResponse(resp)
+	require.Equal(t, seen{"", "application/json", `{"q":"x"}`}, <-got)
+}
+
 func TestIsDomainOrSubdomain(t *testing.T) {
 	require.True(t, isDomainOrSubdomain("api.example.com", "api.example.com"))
 	require.True(t, isDomainOrSubdomain("v2.api.example.com", "api.example.com"))
@@ -88,4 +125,7 @@ func TestIsDomainOrSubdomain(t *testing.T) {
 	require.False(t, isDomainOrSubdomain("example.com", "api.example.com"))
 	require.False(t, isDomainOrSubdomain("evilapi.example.com", "api.example.com"))
 	require.False(t, isDomainOrSubdomain("1.2.3.4", "2.3.4"))
+	require.True(t, isDomainOrSubdomain("api.example.com.", "api.example.com"))
+	require.True(t, isDomainOrSubdomain("xn--bcher-kva.example", "bücher.example"))
+	require.True(t, isDomainOrSubdomain("api.bücher.example", "xn--bcher-kva.example"))
 }

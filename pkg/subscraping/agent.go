@@ -19,6 +19,7 @@ import (
 	"github.com/projectdiscovery/ratelimit"
 
 	"github.com/projectdiscovery/gologger"
+	"golang.org/x/net/idna"
 )
 
 // limitedResponseBody wraps a response body so that at most maxSize bytes can
@@ -112,15 +113,29 @@ func checkSourceRedirect(req *http.Request, via []*http.Request) error {
 	}
 	names, _ := via[0].Context().Value(sourceHeadersKey{}).([]string)
 	for _, name := range names {
+		if _, ok := redirectSafeHeaders[http.CanonicalHeaderKey(name)]; ok {
+			continue
+		}
 		req.Header.Del(name)
 	}
 	return nil
 }
 
+// redirectSafeHeaders describe the request or its body and carry no
+// credential, so they stay on a redirect to another host. Content-Type has to
+// stay for a 307 or 308 that resends the body.
+var redirectSafeHeaders = map[string]struct{}{
+	"Accept":          {},
+	"Accept-Encoding": {},
+	"Accept-Language": {},
+	"Content-Type":    {},
+	"User-Agent":      {},
+}
+
 // isDomainOrSubdomain reports whether sub is parent or a subdomain of it. An
 // IP address has no subdomains.
 func isDomainOrSubdomain(sub, parent string) bool {
-	sub, parent = strings.ToLower(sub), strings.ToLower(parent)
+	sub, parent = normalizeHost(sub), normalizeHost(parent)
 	if sub == parent {
 		return true
 	}
@@ -128,6 +143,16 @@ func isDomainOrSubdomain(sub, parent string) bool {
 		return false
 	}
 	return strings.HasSuffix(sub, "."+parent)
+}
+
+// normalizeHost lowercases host, drops one trailing root dot and converts an
+// internationalized name to its ASCII form, so that equal names compare equal.
+func normalizeHost(host string) string {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if ascii, err := idna.Lookup.ToASCII(host); err == nil {
+		return ascii
+	}
+	return host
 }
 
 // Get makes a GET request to a URL with extended parameters
