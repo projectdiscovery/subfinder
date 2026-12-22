@@ -203,6 +203,40 @@ func TestEnumerateMultipleDomainsUTF8BOMInput(t *testing.T) {
 	}
 }
 
+func TestEnumerateMultipleDomainsExcludeIPs(t *testing.T) {
+	source := &delayedSource{delay: time.Millisecond}
+	r := delayedRunner(t, 1, source)
+	r.options.ExcludeIps = true
+	input := strings.Join([]string{
+		"192.0.2.1",
+		"2001:db8::1",
+		"::1",
+		"[2001:db8::1]",
+		"https://[2001:db8::1]/path",
+		"fe80::1%eth0",
+		"::ffff:192.0.2.1",
+		"example.com",
+		"123.example",
+		"1.2.3.4.5",
+		"...",
+		"",
+	}, "\n")
+	var output strings.Builder
+	if err := r.EnumerateMultipleDomainsWithCtx(context.Background(), strings.NewReader(input), []io.Writer{&output}); err != nil {
+		t.Fatal(err)
+	}
+	// Only real non-IP entries should reach the source.
+	if got, want := source.completed.Load(), int64(4); got != want {
+		t.Fatalf("enumerated %d entries, want %d (output=%q)", got, want, output.String())
+	}
+	got := output.String()
+	for _, want := range []string{"www.example.com\n", "www.123.example\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in output %q", want, got)
+		}
+	}
+}
+
 func TestEnumerateMultipleDomainsDuplicateOutputDirectory(t *testing.T) {
 	source := &delayedSource{delay: time.Millisecond}
 	r := delayedRunner(t, 4, source)

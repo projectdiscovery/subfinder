@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/netip"
 	"os"
 	"path"
 	"regexp"
@@ -235,12 +236,11 @@ func (r *Runner) EnumerateMultipleDomainsWithCtx(ctx context.Context, reader io.
 	}
 
 	scanner := bufio.NewScanner(reader)
-	ip := regexp.MustCompile(`^([0-9\.]+$)`)
 
 scan:
 	for ctx.Err() == nil && scanner.Scan() {
 		domain := replacer.Replace(preprocessDomain(scanner.Text()))
-		if domain == "" || (options.ExcludeIps && ip.MatchString(domain)) {
+		if domain == "" || (options.ExcludeIps && isIP(domain)) {
 			continue
 		}
 
@@ -295,4 +295,10 @@ scan:
 	}
 
 	return ctx.Err()
+}
+
+// isIP reports whether s is an IP address. An IPv6 address from a URL still has brackets.
+func isIP(s string) bool {
+	_, err := netip.ParseAddr(strings.Trim(s, "[]"))
+	return err == nil
 }
