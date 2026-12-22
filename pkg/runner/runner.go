@@ -298,8 +298,12 @@ scan:
 	return ctx.Err()
 }
 
-// isIP reports whether s is an IP address, also with a port or in brackets.
+// isIP reports whether s is an IP address, also with a port, userinfo, or in
+// brackets.
 func isIP(s string) bool {
+	if idx := strings.LastIndex(s, "@"); idx != -1 {
+		s = s[idx+1:]
+	}
 	if host, _, err := net.SplitHostPort(s); err == nil {
 		s = host
 	}
