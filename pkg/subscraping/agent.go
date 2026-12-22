@@ -73,8 +73,9 @@ func NewSession(domain string, proxy string, multiRateLimiter *ratelimit.MultiLi
 	}
 
 	client := &http.Client{
-		Transport: Transport,
-		Timeout:   time.Duration(timeout) * time.Second,
+		Transport:     Transport,
+		Timeout:       time.Duration(timeout) * time.Second,
+		CheckRedirect: checkSourceRedirect,
 	}
 
 	session := &Session{Client: client, Timeout: timeout}
@@ -87,6 +88,46 @@ func NewSession(domain string, proxy string, multiRateLimiter *ratelimit.MultiLi
 	session.Extractor = extractor
 
 	return session, err
+}
+
+// sourceHeadersKey marks, on a request's context, the names of the headers that
+// a source set, such as X-API-Key.
+type sourceHeadersKey struct{}
+
+// checkSourceRedirect keeps the headers that a source set on the host the
+// request was sent to. net/http copies every header to a redirect target and
+// drops only Authorization, Cookie and the like when the host changes, so an
+// API key sent as X-API-Key followed any redirect to another host. A redirect
+// to the same host, or to one of its subdomains, keeps them, as net/http does
+// for its own sensitive headers.
+func checkSourceRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if len(via) == 0 || req.URL == nil || via[0].URL == nil {
+		return nil
+	}
+	if isDomainOrSubdomain(req.URL.Hostname(), via[0].URL.Hostname()) {
+		return nil
+	}
+	names, _ := via[0].Context().Value(sourceHeadersKey{}).([]string)
+	for _, name := range names {
+		req.Header.Del(name)
+	}
+	return nil
+}
+
+// isDomainOrSubdomain reports whether sub is parent or a subdomain of it. An
+// IP address has no subdomains.
+func isDomainOrSubdomain(sub, parent string) bool {
+	sub, parent = strings.ToLower(sub), strings.ToLower(parent)
+	if sub == parent {
+		return true
+	}
+	if net.ParseIP(parent) != nil || net.ParseIP(sub) != nil {
+		return false
+	}
+	return strings.HasSuffix(sub, "."+parent)
 }
 
 // Get makes a GET request to a URL with extended parameters
@@ -114,6 +155,14 @@ func (s *Session) HTTPRequest(ctx context.Context, method, requestURL, cookies s
 	var redactURL func(string) string
 	if redact, ok := ctx.Value(CtxRedactURLArg).(func(string) string); ok {
 		redactURL = redact
+	}
+
+	if len(headers) > 0 {
+		names := make([]string, 0, len(headers))
+		for key := range headers {
+			names = append(names, key)
+		}
+		ctx = context.WithValue(ctx, sourceHeadersKey{}, names)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, requestURL, body)
