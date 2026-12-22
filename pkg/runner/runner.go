@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/netip"
 	"os"
 	"path"
@@ -297,8 +298,11 @@ scan:
 	return ctx.Err()
 }
 
-// isIP reports whether s is an IP address. An IPv6 address from a URL still has brackets.
+// isIP reports whether s is an IP address, also with a port or in brackets.
 func isIP(s string) bool {
+	if host, _, err := net.SplitHostPort(s); err == nil {
+		s = host
+	}
 	_, err := netip.ParseAddr(strings.Trim(s, "[]"))
 	return err == nil
 }

@@ -212,6 +212,8 @@ func TestEnumerateMultipleDomainsExcludeIPs(t *testing.T) {
 		"2001:db8::1",
 		"::1",
 		"[2001:db8::1]",
+		"[2001:db8::1]:8443",
+		"192.0.2.1:443",
 		"https://[2001:db8::1]/path",
 		"fe80::1%eth0",
 		"::ffff:192.0.2.1",
