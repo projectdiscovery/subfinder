@@ -23,6 +23,9 @@ func loadFromFile(file string) ([]string, error) {
 }
 
 func preprocessDomain(s string) string {
+	// Strip a UTF-8 BOM that editors on Windows prepend to list files so it
+	// does not break comments, scheme stripping, or the suffix check.
+	s = strings.TrimPrefix(s, "\ufeff")
 	s = stringsutil.NormalizeWithOptions(s,
 		stringsutil.NormalizeOptions{
 			StripComments: true,

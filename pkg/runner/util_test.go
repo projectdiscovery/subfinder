@@ -32,6 +32,9 @@ func TestPreprocessDomain(t *testing.T) {
 		{"quoted and spaced", "  \"example.com\" ", "example.com"},
 		{"comment line", "# a comment", ""},
 		{"inline comment", "example.com # note", "example.com"},
+		{"utf8 bom", "\ufeffexample.com", "example.com"},
+		{"utf8 bom and scheme", "\ufeffhttps://Example.com/path", "example.com"},
+		{"utf8 bom comment", "\ufeff# a comment", ""},
 		{"empty", "", ""},
 	}
 	for _, tt := range tests {
