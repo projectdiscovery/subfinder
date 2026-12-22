@@ -19,6 +19,7 @@ import (
 	"github.com/projectdiscovery/ratelimit"
 
 	"github.com/projectdiscovery/gologger"
+	"golang.org/x/net/idna"
 )
 
 // limitedResponseBody wraps a response body so that at most maxSize bytes can
@@ -73,8 +74,9 @@ func NewSession(domain string, proxy string, multiRateLimiter *ratelimit.MultiLi
 	}
 
 	client := &http.Client{
-		Transport: Transport,
-		Timeout:   time.Duration(timeout) * time.Second,
+		Transport:     Transport,
+		Timeout:       time.Duration(timeout) * time.Second,
+		CheckRedirect: checkSourceRedirect,
 	}
 
 	session := &Session{Client: client, Timeout: timeout}
@@ -87,6 +89,87 @@ func NewSession(domain string, proxy string, multiRateLimiter *ratelimit.MultiLi
 	session.Extractor = extractor
 
 	return session, err
+}
+
+// sourceHeadersKey marks, on a request's context, the names of the headers that
+// a source set, such as X-API-Key.
+type sourceHeadersKey struct{}
+
+// checkSourceRedirect keeps the headers that a source set on the host the
+// request was sent to. net/http copies every header to a redirect target and
+// drops only Authorization, Cookie and the like when the host changes, so an
+// API key sent as X-API-Key followed any redirect to another host. A redirect
+// to the same host, or to one of its subdomains, keeps them, as net/http does
+// for its own sensitive headers.
+func checkSourceRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if len(via) == 0 || req.URL == nil || via[0].URL == nil {
+		return nil
+	}
+	if isDomainOrSubdomain(req.URL.Hostname(), via[0].URL.Hostname()) {
+		return nil
+	}
+	if carriesSourceKey(via[0]) {
+		// Stop here and hand back the redirect response: the key must not
+		// reach another host, and Referer would give away a query key.
+		return http.ErrUseLastResponse
+	}
+	return nil
+}
+
+// carriesSourceKey reports whether the request holds a source key, in a header
+// the source set or in a credential query parameter of its URL.
+func carriesSourceKey(req *http.Request) bool {
+	names, _ := req.Context().Value(sourceHeadersKey{}).([]string)
+	for _, name := range names {
+		if _, ok := redirectSafeHeaders[http.CanonicalHeaderKey(name)]; !ok {
+			return true
+		}
+	}
+	rawURL := req.URL.String()
+	if redactQueryCredentials(rawURL) != rawURL {
+		return true
+	}
+	if redact, ok := req.Context().Value(CtxRedactURLArg).(func(string) string); ok && redact(rawURL) != rawURL {
+		return true
+	}
+	return false
+}
+
+// redirectSafeHeaders describe the request or its body and carry no
+// credential, so they stay on a redirect to another host. Content-Type has to
+// stay for a 307 or 308 that resends the body.
+var redirectSafeHeaders = map[string]struct{}{
+	"Accept":          {},
+	"Accept-Encoding": {},
+	"Accept-Language": {},
+	"Content-Type":    {},
+	"User-Agent":      {},
+}
+
+// isDomainOrSubdomain reports whether sub is parent or a subdomain of it. An
+// IP address has no subdomains.
+func isDomainOrSubdomain(sub, parent string) bool {
+	sub, parent = normalizeHost(sub), normalizeHost(parent)
+	if sub == parent {
+		return true
+	}
+	if net.ParseIP(parent) != nil || net.ParseIP(sub) != nil {
+		return false
+	}
+	return strings.HasSuffix(sub, "."+parent)
+}
+
+// normalizeHost lowercases host, drops one trailing root dot and converts an
+// internationalized name to its ASCII form, so that equal names compare equal.
+func normalizeHost(host string) string {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if ascii, err := idna.Lookup.ToASCII(host); err == nil {
+		return ascii
+	}
+	return host
 }
 
 // Get makes a GET request to a URL with extended parameters
@@ -114,6 +197,14 @@ func (s *Session) HTTPRequest(ctx context.Context, method, requestURL, cookies s
 	var redactURL func(string) string
 	if redact, ok := ctx.Value(CtxRedactURLArg).(func(string) string); ok {
 		redactURL = redact
+	}
+
+	if len(headers) > 0 {
+		names := make([]string, 0, len(headers))
+		for key := range headers {
+			names = append(names, key)
+		}
+		ctx = context.WithValue(ctx, sourceHeadersKey{}, names)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, requestURL, body)
