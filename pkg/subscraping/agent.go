@@ -94,6 +94,18 @@ func NewSession(domain string, proxy string, multiRateLimiter *ratelimit.MultiLi
 // a source set, such as X-API-Key.
 type sourceHeadersKey struct{}
 
+// isStandardRequestHeader reports whether name is a standard header that
+// describes the request body or the response format rather than a source
+// credential. net/http keeps these across redirects, so they stay on the
+// source request's redirects too.
+func isStandardRequestHeader(name string) bool {
+	switch strings.ToLower(name) {
+	case "accept", "accept-encoding", "accept-language", "content-type", "user-agent":
+		return true
+	}
+	return false
+}
+
 // checkSourceRedirect keeps the headers that a source set on the host the
 // request was sent to. net/http copies every header to a redirect target and
 // drops only Authorization, Cookie and the like when the host changes, so an
@@ -114,13 +126,17 @@ func checkSourceRedirect(req *http.Request, via []*http.Request) error {
 	for _, name := range names {
 		req.Header.Del(name)
 	}
+	// net/http fills Referer with the full previous URL, including its query
+	// string, which carries the API key for sources that send it there.
+	req.Header.Del("Referer")
 	return nil
 }
 
 // isDomainOrSubdomain reports whether sub is parent or a subdomain of it. An
 // IP address has no subdomains.
 func isDomainOrSubdomain(sub, parent string) bool {
-	sub, parent = strings.ToLower(sub), strings.ToLower(parent)
+	sub = strings.TrimSuffix(strings.ToLower(sub), ".")
+	parent = strings.TrimSuffix(strings.ToLower(parent), ".")
 	if sub == parent {
 		return true
 	}
@@ -160,9 +176,14 @@ func (s *Session) HTTPRequest(ctx context.Context, method, requestURL, cookies s
 	if len(headers) > 0 {
 		names := make([]string, 0, len(headers))
 		for key := range headers {
+			if isStandardRequestHeader(key) {
+				continue
+			}
 			names = append(names, key)
 		}
-		ctx = context.WithValue(ctx, sourceHeadersKey{}, names)
+		if len(names) > 0 {
+			ctx = context.WithValue(ctx, sourceHeadersKey{}, names)
+		}
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, requestURL, body)
