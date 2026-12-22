@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
+	"net/netip"
 	"os"
 	"path"
 	"regexp"
@@ -235,12 +237,11 @@ func (r *Runner) EnumerateMultipleDomainsWithCtx(ctx context.Context, reader io.
 	}
 
 	scanner := bufio.NewScanner(reader)
-	ip := regexp.MustCompile(`^([0-9\.]+$)`)
 
 scan:
 	for ctx.Err() == nil && scanner.Scan() {
 		domain := replacer.Replace(preprocessDomain(scanner.Text()))
-		if domain == "" || (options.ExcludeIps && ip.MatchString(domain)) {
+		if domain == "" || (options.ExcludeIps && isIP(domain)) {
 			continue
 		}
 
@@ -295,4 +296,44 @@ scan:
 	}
 
 	return ctx.Err()
+}
+
+// isIP reports whether s is an IP address, also with a port, userinfo, or in
+// brackets.
+func isIP(s string) bool {
+	if idx := strings.LastIndex(s, "@"); idx != -1 {
+		s = s[idx+1:]
+	}
+	if host, _, err := net.SplitHostPort(s); err == nil {
+		s = host
+	}
+	s = strings.Trim(s, "[]")
+	if _, err := netip.ParseAddr(s); err == nil {
+		return true
+	}
+	return isLegacyIPv4(s)
+}
+
+// isLegacyIPv4 reports whether s is an IPv4 address in a form common tools
+// accept but netip.ParseAddr rejects, such as zero-padded octets, 127.1, or a
+// single 32-bit integer.
+func isLegacyIPv4(s string) bool {
+	parts := strings.Split(s, ".")
+	if len(parts) > 4 {
+		return false
+	}
+	lastBits := 32 - 8*(len(parts)-1)
+	for i, part := range parts {
+		if part == "" {
+			return false
+		}
+		bits := 8
+		if i == len(parts)-1 {
+			bits = lastBits
+		}
+		if _, err := strconv.ParseUint(part, 10, bits); err != nil {
+			return false
+		}
+	}
+	return true
 }
