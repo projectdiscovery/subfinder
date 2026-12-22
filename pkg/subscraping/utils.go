@@ -30,14 +30,13 @@ func CreateApiKeys[T any](keys []string, provider func(k, v string) T) []T {
 	return result
 }
 
+// createMultiPartKey splits key at its first colon. The second part may hold
+// colons of its own, as a password can, so a key such as "user:pa:ss" gives
+// "user" and "pa:ss" instead of being dropped.
 func createMultiPartKey(key string) (keyPartA, keyPartB string, ok bool) {
-	parts := strings.Split(key, ":")
-	ok = len(parts) == MultipleKeyPartsLength
-
-	if ok {
-		keyPartA = parts[0]
-		keyPartB = parts[1]
+	keyPartA, keyPartB, ok = strings.Cut(key, ":")
+	if !ok {
+		return "", "", false
 	}
-
-	return
+	return keyPartA, keyPartB, true
 }
