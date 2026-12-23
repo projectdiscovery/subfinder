@@ -61,7 +61,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			stats.Requests++
 			return session.SimpleGet(ctx, fmt.Sprintf("https://api.threatbook.cn/v3/domain/sub_domains?apikey=%s&resource=%s", key, domain))
 		})
-		if err != nil && resp == nil {
+		if err != nil {
 			results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
 			stats.Errors++
 			session.DiscardHTTPResponse(resp)
