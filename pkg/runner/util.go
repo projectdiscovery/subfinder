@@ -7,6 +7,11 @@ import (
 	stringsutil "github.com/projectdiscovery/utils/strings"
 )
 
+const (
+	dohPrefix  = "doh:"
+	trimCutset = "\n\t\"'` "
+)
+
 func loadFromFile(file string) ([]string, error) {
 	var items []string
 	for item, err := range fileutil.Lines(file) {
@@ -29,13 +34,16 @@ func preprocessDomain(s string) string {
 	s = stringsutil.NormalizeWithOptions(s,
 		stringsutil.NormalizeOptions{
 			StripComments: true,
-			TrimCutset:    "\n\t\"'` ",
+			TrimCutset:    trimCutset,
 		},
 	)
+	// The comment is cut after the trim, so the closing quote of
+	// "example.com" # note is still there.
+	s = strings.Trim(s, trimCutset)
 	// A DoH resolver ("doh:https://1.1.1.1/dns-query") is a URL, dnsx needs all
 	// of it, and its path and query are case-sensitive.
-	if strings.HasPrefix(s, "doh:") {
-		return s
+	if len(s) >= len(dohPrefix) && strings.EqualFold(s[:len(dohPrefix)], dohPrefix) {
+		return dohPrefix + s[len(dohPrefix):]
 	}
 	s = strings.ToLower(s)
 	// Strip a leading http(s):// scheme and any path/query/fragment so entries
