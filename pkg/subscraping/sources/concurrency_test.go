@@ -58,6 +58,7 @@ import (
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/securitytrails"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/shodan"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/sitedossier"
+	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/subanalyzer"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/subdomaincenter"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/thc"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/threatbook"
@@ -170,6 +171,14 @@ func TestSourceConcurrentResults(t *testing.T) {
 		{&merklemap.Source{}, `{"count":3,"results":[{"hostname":"one.example.com"},{"hostname":"two.example.com"},{"hostname":"three.example.com"}]}`, 1, true},
 		{&shodan.Source{}, `{"domain":"example.com","subdomains":["one","two","three"]}`, 1, true},
 		{&sitedossier.Source{}, "one.example.com two.example.com three.example.com", 1, false},
+		// One body answers both requests: the latest scan's id, then its only page.
+		{
+			&subanalyzer.Source{},
+			`{"id":"3f7c2a1e-8b4d-4c6a-9e2f-1d5b7a9c0e42","next":null,"results":[{"subdomain":"one.example.com"},` +
+				`{"subdomain":"two.example.com"},{"subdomain":"three.example.com"}]}`,
+			2,
+			true,
+		},
 		{&urlscan.Source{}, `{"results":[{"task":{"domain":"one.example.com"}},{"task":{"domain":"two.example.com"}},{"task":{"domain":"three.example.com"}}]}`, 1, true},
 		{&validin.Source{}, `{"records":{"subdomains":[{"value":"one.example.com"},{"value":"two.example.com"},{"value":"three.example.com"}]}}`, 1, true},
 		{&vantaprism.Source{}, `{"data":{"subdomains":["one.example.com","two.example.com","three.example.com"]}}`, 1, true},
@@ -467,6 +476,7 @@ func concurrencySources() []subscraping.Source {
 		&securitytrails.Source{},
 		&shodan.Source{},
 		&sitedossier.Source{},
+		&subanalyzer.Source{},
 		&subdomaincenter.Source{},
 		&thc.Source{},
 		&threatbook.Source{},
