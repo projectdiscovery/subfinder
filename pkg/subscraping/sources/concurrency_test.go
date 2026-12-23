@@ -46,6 +46,7 @@ import (
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/merklemap"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/netlas"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/onyphe"
+	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/otilabs"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/profundis"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/pugrecon"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/quake"
@@ -168,6 +169,7 @@ func TestSourceConcurrentResults(t *testing.T) {
 			true,
 		},
 		{&merklemap.Source{}, `{"count":3,"results":[{"hostname":"one.example.com"},{"hostname":"two.example.com"},{"hostname":"three.example.com"}]}`, 1, true},
+		{&otilabs.Source{}, `{"subdomains":["one.example.com","two.example.com","three.example.com"]}`, 1, true},
 		{&shodan.Source{}, `{"domain":"example.com","subdomains":["one","two","three"]}`, 1, true},
 		{&sitedossier.Source{}, "one.example.com two.example.com three.example.com", 1, false},
 		{&urlscan.Source{}, `{"results":[{"task":{"domain":"one.example.com"}},{"task":{"domain":"two.example.com"}},{"task":{"domain":"three.example.com"}}]}`, 1, true},
@@ -455,6 +457,7 @@ func concurrencySources() []subscraping.Source {
 		&merklemap.Source{},
 		&netlas.Source{},
 		&onyphe.Source{},
+		&otilabs.Source{},
 		&profundis.Source{},
 		&pugrecon.Source{},
 		&quake.Source{},
