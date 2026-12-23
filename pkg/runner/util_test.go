@@ -28,6 +28,8 @@ func TestPreprocessDomain(t *testing.T) {
 		{"uppercase scheme and trailing dot", "HTTPS://Example.com./path", "example.com"},
 		{"ip with scheme", "https://8.8.8.8", "8.8.8.8"},
 		{"resolver host port kept", "8.8.8.8:53", "8.8.8.8:53"},
+		{"doh resolver kept", "doh:https://1.1.1.1/dns-query", "doh:https://1.1.1.1/dns-query"},
+		{"doh resolver with method kept", "doh:https://1.1.1.1/dns-query:get # note", "doh:https://1.1.1.1/dns-query:get"},
 		{"wildcard kept", "*.example.com", "*.example.com"},
 		{"quoted and spaced", "  \"example.com\" ", "example.com"},
 		{"comment line", "# a comment", ""},
