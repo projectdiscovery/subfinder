@@ -30,13 +30,14 @@ func preprocessDomain(s string) string {
 		stringsutil.NormalizeOptions{
 			StripComments: true,
 			TrimCutset:    "\n\t\"'` ",
-			Lowercase:     true,
 		},
 	)
-	// A DoH resolver ("doh:https://1.1.1.1/dns-query") is a URL, dnsx needs all of it.
+	// A DoH resolver ("doh:https://1.1.1.1/dns-query") is a URL, dnsx needs all
+	// of it, and its path and query are case-sensitive.
 	if strings.HasPrefix(s, "doh:") {
 		return s
 	}
+	s = strings.ToLower(s)
 	// Strip a leading http(s):// scheme and any path/query/fragment so entries
 	// pasted as URLs (e.g. "https://8.8.8.8/foo?a=b") normalize to a bare host
 	// usable by dnsx instead of silently failing.
