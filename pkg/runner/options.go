@@ -305,4 +305,5 @@ var defaultRateLimits = []string{
 	"github=83/m",
 	"hudsonrock=5/s",
 	"urlscan=1/s",
+	"otilabs=2/s",
 }
