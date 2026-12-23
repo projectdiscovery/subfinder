@@ -24,6 +24,7 @@ import (
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/commoncrawl"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/crtname"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/crtsh"
+	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/ctq"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/digitalyama"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/dnsdb"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/dnsdumpster"
@@ -69,7 +70,7 @@ import (
 
 var AllSources = newSources()
 
-func newSources() [53]subscraping.Source {
+func newSources() [54]subscraping.Source {
 	return [...]subscraping.Source{
 		&alienvault.Source{},
 		&anubis.Source{},
@@ -84,6 +85,7 @@ func newSources() [53]subscraping.Source {
 		&commoncrawl.Source{},
 		&crtname.Source{},
 		&crtsh.Source{},
+		&ctq.Source{},
 		&digitalyama.Source{},
 		&dnsdb.Source{},
 		&dnsdumpster.Source{},
