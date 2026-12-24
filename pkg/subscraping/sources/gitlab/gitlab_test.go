@@ -257,3 +257,46 @@ func TestGitlabReturnsStatusCodeErrorOnSearchFailure(t *testing.T) {
 		})
 	}
 }
+
+// Hosts are extracted with the shared extractor: a one-letter first label or
+// first part, as in m.example.com and e-shop.example.com, is kept, and a longer
+// host such as example.com.evil.org is not cut down to a subdomain.
+func TestGitlabExtractsWholeSubdomains(t *testing.T) {
+	raw := strings.Join([]string{
+		"https://m.example.com/",
+		"https://e-shop.example.com/",
+		"https://API.EXAMPLE.COM/",
+		"Domain=.cookie.example.com",
+		"see **bold.example.com** for details",
+		"*.wild.example.com",
+		"https://foo.example.com.evil.org/",
+		"https://cdn.example.community/",
+		"https://notexample.com/",
+	}, "\n")
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		body := raw
+		if req.URL.Path == "/api/v4/search" {
+			body = `[{"data":"x","project_id":1,"path":"a.txt","ref":"main"}]`
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: req}, nil
+	})
+	extractor, err := subscraping.NewSubdomainExtractor("example.com")
+	require.NoError(t, err)
+	session := &subscraping.Session{Client: &http.Client{Transport: transport}, RequestLimiter: immediateLimiter{}, Extractor: extractor}
+
+	source := &Source{}
+	source.AddApiKeys([]string{"token"})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ctx = context.WithValue(ctx, subscraping.CtxSourceArg, source.Name())
+
+	var got []string
+	for result := range source.Run(ctx, "example.com", session) {
+		require.Equal(t, subscraping.Subdomain, result.Type, "%v", result.Error)
+		got = append(got, result.Value)
+	}
+	require.ElementsMatch(t, []string{
+		"m.example.com", "e-shop.example.com", "api.example.com",
+		"cookie.example.com", "bold.example.com", "*.wild.example.com",
+	}, got)
+}

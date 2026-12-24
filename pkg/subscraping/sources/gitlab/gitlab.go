@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -67,7 +66,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 		}
 
 		searchURL := fmt.Sprintf("https://gitlab.com/api/v4/search?scope=blobs&search=%s&per_page=100", url.QueryEscape(domain))
-		s.enumerate(ctx, searchURL, domainRegexp(domain), keys, session, results, &run)
+		s.enumerate(ctx, searchURL, keys, session, results, &run)
 
 	}()
 
@@ -80,7 +79,7 @@ func limitReached(session *subscraping.Session, run *runState) bool {
 	return session.MaxResults > 0 && int(run.results.Load()) >= session.MaxResults
 }
 
-func (s *Source) enumerate(ctx context.Context, searchURL string, domainRegexp *regexp.Regexp, keys *subscraping.KeyRing[string], session *subscraping.Session, results chan subscraping.Result, run *runState) {
+func (s *Source) enumerate(ctx context.Context, searchURL string, keys *subscraping.KeyRing[string], session *subscraping.Session, results chan subscraping.Result, run *runState) {
 	select {
 	case <-ctx.Done():
 		return
@@ -149,7 +148,7 @@ func (s *Source) enumerate(ctx context.Context, searchURL string, domainRegexp *
 					if line == "" {
 						continue
 					}
-					for _, subdomain := range domainRegexp.FindAllString(line, -1) {
+					for _, subdomain := range extractSubdomains(session.Extractor, line) {
 						results <- subscraping.Result{Source: s.Name(), Type: subscraping.Subdomain, Value: subdomain}
 						run.results.Add(1)
 					}
@@ -185,14 +184,24 @@ func (s *Source) enumerate(ctx context.Context, searchURL string, domainRegexp *
 				return
 			}
 
-			s.enumerate(ctx, nextURL, domainRegexp, keys, session, results, run)
+			s.enumerate(ctx, nextURL, keys, session, results, run)
 		}
 	}
 }
 
-func domainRegexp(domain string) *regexp.Regexp {
-	rdomain := strings.ReplaceAll(domain, ".", "\\.")
-	return regexp.MustCompile("(\\w[a-zA-Z0-9][a-zA-Z0-9-\\.]*)" + rdomain)
+// extractSubdomains returns the hosts found in content. The extractor keeps the
+// leading dots of a cookie domain and the asterisks of bold markdown text, which
+// do not belong to the host. The "*." of a wildcard is kept.
+func extractSubdomains(extractor subscraping.SubdomainExtractor, content string) []string {
+	subdomains := extractor.Extract(content)
+	for i, subdomain := range subdomains {
+		subdomain = strings.TrimLeft(subdomain, ".")
+		if !strings.HasPrefix(subdomain, "*.") {
+			subdomain = strings.TrimLeft(subdomain, "*")
+		}
+		subdomains[i] = subdomain
+	}
+	return subdomains
 }
 
 // Name returns the name of the source
