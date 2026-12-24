@@ -189,6 +189,10 @@ func (s *Source) enumerate(ctx context.Context, domain, searchURL string, keys *
 	}
 }
 
+// markdownAsterisks replaces the asterisks of Markdown emphasis with spaces and
+// keeps only the "*." of a wildcard.
+var markdownAsterisks = strings.NewReplacer("**", " ", "*.", "*.", "*", " ")
+
 // extractSubdomains returns the hosts found in content. The extractor accepts
 // asterisks and leading dots, so bold markers are removed first, or they would
 // join the hosts around them. The dots of a cookie domain do not belong to the
@@ -196,10 +200,10 @@ func (s *Source) enumerate(ctx context.Context, domain, searchURL string, keys *
 // another label is not a host, and neither is the domain itself after an ellipsis.
 func extractSubdomains(extractor subscraping.SubdomainExtractor, domain, content string) []string {
 	var subdomains []string
-	for _, match := range extractor.Extract(strings.ReplaceAll(content, "**", " ")) {
+	for _, match := range extractor.Extract(markdownAsterisks.Replace(content)) {
 		end := strings.LastIndex(match, "*") + 1
 		prefix, host := match[:end], strings.TrimLeft(match[end:], ".")
-		if prefix != "" && strings.HasPrefix(match[end:], ".") {
+		if prefix != "" {
 			if strings.Trim(prefix, "*.") != "" {
 				continue
 			}

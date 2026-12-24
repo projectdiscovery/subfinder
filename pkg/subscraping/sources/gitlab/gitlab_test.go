@@ -276,6 +276,7 @@ func TestGitlabExtractsWholeSubdomains(t *testing.T) {
 		"label**glued.example.com**",
 		"**one.example.com**-**two.example.com**",
 		"*italic.example.com*",
+		"*three.example.com*-*four.example.com*",
 		"https://foo.example.com.evil.org/",
 		"https://cdn.example.community/",
 		"https://notexample.com/",
@@ -307,5 +308,6 @@ func TestGitlabExtractsWholeSubdomains(t *testing.T) {
 		"cookie.example.com", "bold.example.com", "*.wild.example.com",
 		"*.boldwild.example.com", "glued.example.com",
 		"one.example.com", "two.example.com", "italic.example.com",
+		"three.example.com", "four.example.com",
 	}, got)
 }
