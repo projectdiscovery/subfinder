@@ -272,6 +272,7 @@ func TestGitlabExtractsWholeSubdomains(t *testing.T) {
 		"see ***.boldwild.example.com** for details",
 		"see **.example.com** for details",
 		"see a.*.example.com for details",
+		"see ...example.com for details",
 		"label**glued.example.com**",
 		"**one.example.com**-**two.example.com**",
 		"*italic.example.com*",

@@ -66,7 +66,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 		}
 
 		searchURL := fmt.Sprintf("https://gitlab.com/api/v4/search?scope=blobs&search=%s&per_page=100", url.QueryEscape(domain))
-		s.enumerate(ctx, searchURL, keys, session, results, &run)
+		s.enumerate(ctx, domain, searchURL, keys, session, results, &run)
 
 	}()
 
@@ -79,7 +79,7 @@ func limitReached(session *subscraping.Session, run *runState) bool {
 	return session.MaxResults > 0 && int(run.results.Load()) >= session.MaxResults
 }
 
-func (s *Source) enumerate(ctx context.Context, searchURL string, keys *subscraping.KeyRing[string], session *subscraping.Session, results chan subscraping.Result, run *runState) {
+func (s *Source) enumerate(ctx context.Context, domain, searchURL string, keys *subscraping.KeyRing[string], session *subscraping.Session, results chan subscraping.Result, run *runState) {
 	select {
 	case <-ctx.Done():
 		return
@@ -148,7 +148,7 @@ func (s *Source) enumerate(ctx context.Context, searchURL string, keys *subscrap
 					if line == "" {
 						continue
 					}
-					for _, subdomain := range extractSubdomains(session.Extractor, line) {
+					for _, subdomain := range extractSubdomains(session.Extractor, domain, line) {
 						results <- subscraping.Result{Source: s.Name(), Type: subscraping.Subdomain, Value: subdomain}
 						run.results.Add(1)
 					}
@@ -184,7 +184,7 @@ func (s *Source) enumerate(ctx context.Context, searchURL string, keys *subscrap
 				return
 			}
 
-			s.enumerate(ctx, nextURL, keys, session, results, run)
+			s.enumerate(ctx, domain, nextURL, keys, session, results, run)
 		}
 	}
 }
@@ -193,8 +193,8 @@ func (s *Source) enumerate(ctx context.Context, searchURL string, keys *subscrap
 // asterisks and leading dots, so bold markers are removed first, or they would
 // join the hosts around them. The dots of a cookie domain do not belong to the
 // host. The "*." of a wildcard is kept, but a pattern with a wildcard after
-// another label is not a host.
-func extractSubdomains(extractor subscraping.SubdomainExtractor, content string) []string {
+// another label is not a host, and neither is the domain itself after an ellipsis.
+func extractSubdomains(extractor subscraping.SubdomainExtractor, domain, content string) []string {
 	var subdomains []string
 	for _, match := range extractor.Extract(strings.ReplaceAll(content, "**", " ")) {
 		end := strings.LastIndex(match, "*") + 1
@@ -204,6 +204,8 @@ func extractSubdomains(extractor subscraping.SubdomainExtractor, content string)
 				continue
 			}
 			host = "*." + host
+		} else if strings.EqualFold(host, domain) {
+			continue
 		}
 		subdomains = append(subdomains, host)
 	}
