@@ -149,3 +149,22 @@ func TestPlainStreamUsesCallbackHost(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "callback.example.com\n", string(file))
 }
+
+// A domain is a file name in the output directory, so an entry that looks like a
+// DoH resolver must not bring a path along.
+func TestOutputDirectoryKeepsDoHEntryInside(t *testing.T) {
+	source := &oneHostSource{host: "www.example.com"}
+	name := source.Name()
+	passive.NameSourceMap[name] = source
+	t.Cleanup(func() { delete(passive.NameSourceMap, name) })
+
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "out")
+	r := &Runner{
+		options:         &Options{Threads: 1, Timeout: 5, MaxEnumerationTime: 1, OutputDirectory: dir},
+		passiveAgent:    passive.New([]string{name}, nil, false, false),
+		newPassiveAgent: func() *passive.Agent { return passive.New([]string{name}, nil, false, false) },
+	}
+	require.NoError(t, r.EnumerateMultipleDomainsWithCtx(context.Background(), strings.NewReader("doh:x/../../escaped\n"), nil))
+	require.NoFileExists(t, filepath.Join(parent, "escaped.txt"))
+}
