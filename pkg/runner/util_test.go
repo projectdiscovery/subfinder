@@ -28,6 +28,8 @@ func TestPreprocessDomain(t *testing.T) {
 		{"uppercase scheme and trailing dot", "HTTPS://Example.com./path", "example.com"},
 		{"ip with scheme", "https://8.8.8.8", "8.8.8.8"},
 		{"resolver host port kept", "8.8.8.8:53", "8.8.8.8:53"},
+		{"doh is not kept for a domain", "doh:x/../../escaped", "doh:x"},
+		{"quoted with comment", "\"example.com\" # note", "example.com"},
 		{"wildcard kept", "*.example.com", "*.example.com"},
 		{"quoted and spaced", "  \"example.com\" ", "example.com"},
 		{"comment line", "# a comment", ""},
@@ -177,5 +179,34 @@ func TestLoadFromFile(t *testing.T) {
 func TestLoadFromFileMissing(t *testing.T) {
 	if _, err := loadFromFile(filepath.Join(t.TempDir(), "does-not-exist.txt")); err == nil {
 		t.Fatal("expected error for missing file, got nil")
+	}
+}
+
+func TestLoadFromFileKeepsDoHResolvers(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"url", "doh:https://1.1.1.1/dns-query", "doh:https://1.1.1.1/dns-query"},
+		{"method", "doh:https://1.1.1.1/dns-query:get # note", "doh:https://1.1.1.1/dns-query:get"},
+		{"case", "doh:https://dns.example/Query?token=AbC", "doh:https://dns.example/Query?token=AbC"},
+		{"quoted with comment", "\"doh:https://1.1.1.1/dns-query\" # note", "doh:https://1.1.1.1/dns-query"},
+		{"upper case prefix", "DOH:https://dns.example/Query", "doh:https://dns.example/Query"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "resolvers.txt")
+			if err := os.WriteFile(path, []byte(tt.in+"\n"), 0o600); err != nil {
+				t.Fatalf("write temp file: %v", err)
+			}
+			got, err := loadFromFile(path)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(got) != 1 || got[0] != tt.want {
+				t.Fatalf("loadFromFile(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
 	}
 }

@@ -7,13 +7,18 @@ import (
 	stringsutil "github.com/projectdiscovery/utils/strings"
 )
 
+const (
+	dohPrefix  = "doh:"
+	trimCutset = "\n\t\"'` "
+)
+
 func loadFromFile(file string) ([]string, error) {
 	var items []string
 	for item, err := range fileutil.Lines(file) {
 		if err != nil {
 			return nil, err
 		}
-		item = preprocessDomain(item)
+		item = preprocessResolver(item)
 		if item == "" {
 			continue
 		}
@@ -22,17 +27,36 @@ func loadFromFile(file string) ([]string, error) {
 	return items, nil
 }
 
-func preprocessDomain(s string) string {
+// preprocessResolver keeps the URL of a DoH resolver
+// ("doh:https://1.1.1.1/dns-query"): dnsx needs all of it, and its path and
+// query are case-sensitive. Domains do not get this, because a domain becomes a
+// file name in the output directory.
+func preprocessResolver(s string) string {
+	s = trimEntry(s)
+	if len(s) >= len(dohPrefix) && strings.EqualFold(s[:len(dohPrefix)], dohPrefix) {
+		return dohPrefix + s[len(dohPrefix):]
+	}
+	return preprocessDomain(s)
+}
+
+// trimEntry removes comments and surrounding quotes and spaces from a line of a list.
+func trimEntry(s string) string {
 	// Strip a UTF-8 BOM that editors on Windows prepend to list files so it
 	// does not break comments, scheme stripping, or the suffix check.
 	s = strings.TrimPrefix(s, "\ufeff")
 	s = stringsutil.NormalizeWithOptions(s,
 		stringsutil.NormalizeOptions{
 			StripComments: true,
-			TrimCutset:    "\n\t\"'` ",
-			Lowercase:     true,
+			TrimCutset:    trimCutset,
 		},
 	)
+	// The comment is cut after the trim, so the closing quote of
+	// "example.com" # note is still there.
+	return strings.Trim(s, trimCutset)
+}
+
+func preprocessDomain(s string) string {
+	s = strings.ToLower(trimEntry(s))
 	// Strip a leading http(s):// scheme and any path/query/fragment so entries
 	// pasted as URLs (e.g. "https://8.8.8.8/foo?a=b") normalize to a bare host
 	// usable by dnsx instead of silently failing.
