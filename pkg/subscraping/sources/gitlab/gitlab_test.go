@@ -273,6 +273,8 @@ func TestGitlabExtractsWholeSubdomains(t *testing.T) {
 		"see **.example.com** for details",
 		"see a.*.example.com for details",
 		"label**glued.example.com**",
+		"**one.example.com**-**two.example.com**",
+		"*italic.example.com*",
 		"https://foo.example.com.evil.org/",
 		"https://cdn.example.community/",
 		"https://notexample.com/",
@@ -302,6 +304,7 @@ func TestGitlabExtractsWholeSubdomains(t *testing.T) {
 	require.ElementsMatch(t, []string{
 		"m.example.com", "e-shop.example.com", "api.example.com",
 		"cookie.example.com", "bold.example.com", "*.wild.example.com",
-		"*.boldwild.example.com", "*.example.com", "glued.example.com",
+		"*.boldwild.example.com", "glued.example.com",
+		"one.example.com", "two.example.com", "italic.example.com",
 	}, got)
 }

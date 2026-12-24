@@ -189,13 +189,14 @@ func (s *Source) enumerate(ctx context.Context, searchURL string, keys *subscrap
 	}
 }
 
-// extractSubdomains returns the hosts found in content. The extractor keeps the
-// leading dots of a cookie domain and the asterisks of bold markdown text, which
-// do not belong to the host. The "*." of a wildcard is kept, also in bold text,
-// and a pattern with a wildcard after another label is not a host.
+// extractSubdomains returns the hosts found in content. The extractor accepts
+// asterisks and leading dots, so bold markers are removed first, or they would
+// join the hosts around them. The dots of a cookie domain do not belong to the
+// host. The "*." of a wildcard is kept, but a pattern with a wildcard after
+// another label is not a host.
 func extractSubdomains(extractor subscraping.SubdomainExtractor, content string) []string {
 	var subdomains []string
-	for _, match := range extractor.Extract(content) {
+	for _, match := range extractor.Extract(strings.ReplaceAll(content, "**", " ")) {
 		end := strings.LastIndex(match, "*") + 1
 		prefix, host := match[:end], strings.TrimLeft(match[end:], ".")
 		if prefix != "" && strings.HasPrefix(match[end:], ".") {
