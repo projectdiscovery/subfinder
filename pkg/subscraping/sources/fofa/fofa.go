@@ -65,7 +65,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			stats.Requests++
 			return session.SimpleGet(ctx, fmt.Sprintf("https://fofa.info/api/v1/search/all?full=true&fields=host&page=1&size=10000&email=%s&key=%s&qbase64=%s", key.username, key.secret, qbase64))
 		})
-		if err != nil && resp == nil {
+		if err != nil {
 			results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
 			stats.Errors++
 			session.DiscardHTTPResponse(resp)
