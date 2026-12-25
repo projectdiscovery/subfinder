@@ -106,6 +106,59 @@ func TestSourceRunFollowsPages(t *testing.T) {
 	}
 }
 
+func TestSourceRunStopsOnRepeatedNextLink(t *testing.T) {
+	freshHolds(t)
+	firstPage := "https://subanalyzer.com/api/v1/scans/" + scanID + "/subdomains?limit=200"
+	secondPage := "https://subanalyzer.com/api/v1/scans/" + scanID + "/subdomains?cursor=abc&limit=200"
+	tests := []struct {
+		name     string
+		next     func(req *http.Request) string
+		requests int
+		want     []string
+	}{
+		{
+			name:     "self link",
+			next:     func(req *http.Request) string { return req.URL.String() },
+			requests: 2,
+			want:     []string{"api.example.com"},
+		},
+		{
+			name: "two page cycle",
+			next: func(req *http.Request) string {
+				if req.URL.Query().Get("cursor") == "" {
+					return secondPage
+				}
+				return firstPage
+			},
+			requests: 3,
+			want:     []string{"api.example.com", "www.example.com"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var requests []string
+			transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requests = append(requests, req.URL.RequestURI())
+				if strings.HasPrefix(req.URL.Path, "/api/v1/domains/") {
+					return reply(http.StatusOK, `{"id":"`+scanID+`"}`), nil
+				}
+				subdomain := "api.example.com"
+				if req.URL.Query().Get("cursor") == "abc" {
+					subdomain = "www.example.com"
+				}
+				return reply(http.StatusOK, `{"next":"`+tt.next(req)+`","results":[{"subdomain":"`+subdomain+`"}]}`), nil
+			})
+			values, errs := collect(t, newSource("test-key"), newTestSession(t, "example.com", transport))
+			if len(errs) != 0 || !slices.Equal(values, tt.want) {
+				t.Errorf("values = %v, errors = %v; want %v", values, errs, tt.want)
+			}
+			if len(requests) != tt.requests {
+				t.Errorf("requests = %v, want %d", requests, tt.requests)
+			}
+		})
+	}
+}
+
 func TestSourceRunUnscannedDomain(t *testing.T) {
 	transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return reply(http.StatusNotFound, `{"detail":"No scan found for this domain.","code":"NOT_FOUND"}`), nil
@@ -464,6 +517,9 @@ func TestSourceRunMaxResults(t *testing.T) {
 	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if strings.HasPrefix(req.URL.Path, "/api/v1/domains/") {
 			return reply(http.StatusOK, `{"id":"`+scanID+`"}`), nil
+		}
+		if got := req.URL.Query().Get("limit"); got != "1" {
+			t.Errorf("page limit = %q, want 1", got)
 		}
 		return reply(http.StatusOK, `{"next":"https://subanalyzer.com/api/v1/scans/`+scanID+`/subdomains?cursor=abc",`+
 			`"results":[{"subdomain":"one.example.com"},{"subdomain":"two.example.com"}]}`), nil

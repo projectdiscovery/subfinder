@@ -159,8 +159,19 @@ func (s *Source) enumerate(ctx context.Context, domain string, keys *subscraping
 		return
 	}
 
-	pageURL := fmt.Sprintf("%s/api/v1/scans/%s/subdomains?limit=%d", baseURL, url.PathEscape(latest.ID), pageSize)
+	limit := pageSize
+	if session.MaxResults > 0 && session.MaxResults < limit {
+		limit = session.MaxResults
+	}
+	pageURL := fmt.Sprintf("%s/api/v1/scans/%s/subdomains?limit=%d", baseURL, url.PathEscape(latest.ID), limit)
+	seen := make(map[string]struct{})
 	for pageURL != "" {
+		// A page that links back to one already read would repeat until the
+		// context ends.
+		if _, ok := seen[pageURL]; ok {
+			return
+		}
+		seen[pageURL] = struct{}{}
 		var page subdomainPage
 		found, err := s.getJSON(ctx, pageURL, keys, session, stats, &page)
 		if err != nil {
