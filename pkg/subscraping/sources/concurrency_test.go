@@ -3,12 +3,14 @@ package sources_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -413,9 +415,16 @@ func concurrencyKeys(name string) []string {
 	if name == "redhuntlabs" {
 		return []string{"https://mock.example:test-key"}
 	}
+	if name == "subanalyzer" {
+		// SubAnalyzer holds a key that got a 429 for the rest of the process,
+		// so each run needs a key no earlier test can have held.
+		return []string{fmt.Sprintf("mock.example:test-key-%d", concurrencyKeySeq.Add(1))}
+	}
 	// A valid pair also works as an opaque token for sources that do not split keys.
 	return []string{"mock.example:test-key"}
 }
+
+var concurrencyKeySeq atomic.Uint64
 
 func mockChaosClient(t *testing.T, source subscraping.Source, transport http.RoundTripper) {
 	t.Helper()

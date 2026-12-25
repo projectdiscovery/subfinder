@@ -70,6 +70,9 @@ func TestSourcesCloseResponseBodyOnErrorStatus(t *testing.T) {
 
 					mu.Lock()
 					defer mu.Unlock()
+					if len(bodies) == 0 {
+						t.Error("no request was sent")
+					}
 					for i, body := range bodies {
 						if !body.isClosed() {
 							t.Errorf("response body %d was never closed: the connection cannot be reused", i)
