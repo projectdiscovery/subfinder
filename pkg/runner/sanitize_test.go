@@ -79,3 +79,14 @@ func TestEnumerateDropsInvalidSourceValues(t *testing.T) {
 	sort.Strings(lines)
 	require.Equal(t, []string{"_dmarc.example.com", "dot.example.com", "frag.example.com", "legit.example.com", "port.example.com", "query.example.com", "url.example.com", "www.example.com"}, lines)
 }
+
+func TestEnumerateDropsPortFromInputDomain(t *testing.T) {
+	r := delayedRunner(t, 1, &delayedSource{})
+	var output strings.Builder
+	input := "one.example:8443\nhttps://two.example:8443/login\nthree.example.:443\n"
+	err := r.EnumerateMultipleDomainsWithCtx(context.Background(), strings.NewReader(input), []io.Writer{&output})
+	require.NoError(t, err)
+
+	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
+	require.Equal(t, []string{"www.one.example", "www.two.example", "www.three.example"}, lines)
+}

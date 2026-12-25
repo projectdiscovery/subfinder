@@ -240,7 +240,9 @@ func (r *Runner) EnumerateMultipleDomainsWithCtx(ctx context.Context, reader io.
 
 scan:
 	for ctx.Err() == nil && scanner.Scan() {
-		domain := replacer.Replace(preprocessDomain(scanner.Text()))
+		// sourceSubdomain also drops a port ("example.com:8443"), which
+		// preprocessDomain keeps because resolvers need theirs
+		domain := sourceSubdomain(preprocessDomain(scanner.Text()))
 		if domain == "" || (options.ExcludeIps && isIP(domain)) {
 			continue
 		}
