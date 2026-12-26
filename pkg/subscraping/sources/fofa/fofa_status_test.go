@@ -2,6 +2,7 @@ package fofa
 
 import (
 	"context"
+	"encoding/base64"
 	"io"
 	"net/http"
 	"strings"
@@ -65,4 +66,49 @@ func TestFofaReturnsStatusCodeErrorOnFailure(t *testing.T) {
 			require.True(t, errBody.closed.Load(), "error response body must be closed")
 		})
 	}
+}
+
+func TestFofaEscapesQueryParamsAndStripsPort(t *testing.T) {
+	const domain = "example.com"
+	wantQ := base64.StdEncoding.EncodeToString([]byte(`domain="` + domain + `"`))
+	const user = "user+fofa@example.com"
+	const secret = "sec+ret&x=1"
+
+	var gotRawQuery, gotEmail, gotKey, gotQ string
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		gotRawQuery = req.URL.RawQuery
+		q := req.URL.Query()
+		gotEmail = q.Get("email")
+		gotKey = q.Get("key")
+		gotQ = q.Get("qbase64")
+		body := `{"error":false,"size":2,"results":["https://api.example.com:8443","sub.example.com:443"]}`
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Request:    req,
+		}, nil
+	})
+	extractor, err := subscraping.NewSubdomainExtractor("example.com")
+	require.NoError(t, err)
+	session := &subscraping.Session{Client: &http.Client{Transport: transport}, RequestLimiter: immediateLimiter{}, Extractor: extractor}
+
+	source := &Source{}
+	source.AddApiKeys([]string{user + ":" + secret})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ctx = context.WithValue(ctx, subscraping.CtxSourceArg, source.Name())
+
+	var subs []string
+	for result := range source.Run(ctx, domain, session) {
+		require.NotEqual(t, subscraping.Error, result.Type, "unexpected error: %v", result.Error)
+		if result.Type == subscraping.Subdomain {
+			subs = append(subs, result.Value)
+		}
+	}
+	require.Contains(t, gotRawQuery, "%2B")
+	require.Equal(t, user, gotEmail)
+	require.Equal(t, secret, gotKey)
+	require.Equal(t, wantQ, gotQ)
+	require.Equal(t, []string{"api.example.com", "sub.example.com"}, subs)
 }
