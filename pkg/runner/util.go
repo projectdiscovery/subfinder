@@ -3,6 +3,8 @@ package runner
 import (
 	"strings"
 
+	"golang.org/x/net/idna"
+
 	fileutil "github.com/projectdiscovery/utils/file"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 )
@@ -67,14 +69,41 @@ func preprocessDomain(s string) string {
 	}
 	// Drop the root label of an FQDN ("example.com.") so the enumerator's
 	// suffix check matches the normalized hosts reported by sources.
-	return strings.TrimSuffix(s, ".")
+	s = strings.TrimSuffix(s, ".")
+	// DNS, the sources and the suffix check all work on ASCII names, so an
+	// internationalized domain has to be queried in its punycode form.
+	return toASCII(s)
+}
+
+// toASCII returns the ASCII (punycode) form of an internationalized name, and
+// s unchanged when it is already ASCII or cannot be converted. Sources report
+// internationalized names in either form, and an input domain may be typed in
+// either, so both are folded to the ASCII form that DNS and the sources use.
+func toASCII(s string) string {
+	if isASCII(s) {
+		return s
+	}
+	if ascii, err := idna.Lookup.ToASCII(s); err == nil {
+		return ascii
+	}
+	return s
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 // normalizeSubdomain normalizes a subdomain reported by a source. Sources
 // reporting hosts verbatim keep the FQDN trailing dot or mixed case, which
 // the domain suffix check in the enumerator would otherwise reject.
 func normalizeSubdomain(s string) string {
-	return strings.TrimSuffix(strings.TrimSpace(strings.ToLower(s)), ".")
+	s = strings.TrimSuffix(strings.TrimSpace(strings.ToLower(s)), ".")
+	return toASCII(s)
 }
 
 // isValidSubdomain reports whether s is a valid DNS hostname under RFC 1123 / RFC 952.
