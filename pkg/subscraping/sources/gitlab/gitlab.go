@@ -67,7 +67,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 		}
 
 		searchURL := fmt.Sprintf("https://gitlab.com/api/v4/search?scope=blobs&search=%s&per_page=100", url.QueryEscape(domain))
-		s.enumerate(ctx, searchURL, domainRegexp(domain), keys, session, results, &run)
+		s.enumerate(ctx, domain, searchURL, keys, session, results, &run)
 
 	}()
 
@@ -80,7 +80,7 @@ func limitReached(session *subscraping.Session, run *runState) bool {
 	return session.MaxResults > 0 && int(run.results.Load()) >= session.MaxResults
 }
 
-func (s *Source) enumerate(ctx context.Context, searchURL string, domainRegexp *regexp.Regexp, keys *subscraping.KeyRing[string], session *subscraping.Session, results chan subscraping.Result, run *runState) {
+func (s *Source) enumerate(ctx context.Context, domain, searchURL string, keys *subscraping.KeyRing[string], session *subscraping.Session, results chan subscraping.Result, run *runState) {
 	select {
 	case <-ctx.Done():
 		return
@@ -149,7 +149,7 @@ func (s *Source) enumerate(ctx context.Context, searchURL string, domainRegexp *
 					if line == "" {
 						continue
 					}
-					for _, subdomain := range domainRegexp.FindAllString(line, -1) {
+					for _, subdomain := range extractSubdomains(session.Extractor, domain, line) {
 						results <- subscraping.Result{Source: s.Name(), Type: subscraping.Subdomain, Value: subdomain}
 						run.results.Add(1)
 					}
@@ -185,14 +185,47 @@ func (s *Source) enumerate(ctx context.Context, searchURL string, domainRegexp *
 				return
 			}
 
-			s.enumerate(ctx, nextURL, domainRegexp, keys, session, results, run)
+			s.enumerate(ctx, domain, nextURL, keys, session, results, run)
 		}
 	}
 }
 
-func domainRegexp(domain string) *regexp.Regexp {
-	rdomain := strings.ReplaceAll(domain, ".", "\\.")
-	return regexp.MustCompile("(\\w[a-zA-Z0-9][a-zA-Z0-9-\\.]*)" + rdomain)
+// markdownAsterisks replaces the asterisks of Markdown emphasis with spaces and
+// keeps only the "*." of a wildcard.
+var markdownAsterisks = strings.NewReplacer("**", " ", "*.", "*.", "*", " ")
+
+// fileExtension matches a file extension that ends a file named after a host,
+// as in api.example.com.crt or shop.example.com.conf. The extractor would take
+// the extension for another label and drop the host, so a space is put before it.
+var fileExtension = regexp.MustCompile(`(?i)\.(conf|crt|cer|csr|der|key|pem|pfx|p12|json|ya?ml|txt|log|cfg|ini|bak|xml|html?)($|[^a-zA-Z0-9_.-]|\.($|[^a-zA-Z0-9]))`)
+
+// extractSubdomains returns the hosts found in content. The extractor accepts
+// asterisks and leading dots, so bold markers are removed first, or they would
+// join the hosts around them. The dots of a cookie domain do not belong to the
+// host. The "*." of a wildcard is kept, but a pattern with a wildcard after
+// another label is not a host, and neither is the domain itself after an ellipsis.
+func extractSubdomains(extractor subscraping.SubdomainExtractor, domain, content string) []string {
+	var subdomains []string
+	if strings.Contains(content, "*") {
+		content = markdownAsterisks.Replace(content)
+	}
+	if fileExtension.MatchString(content) {
+		content = fileExtension.ReplaceAllString(content, " .$1$2")
+	}
+	for _, match := range extractor.Extract(content) {
+		end := strings.LastIndex(match, "*") + 1
+		prefix, host := match[:end], strings.TrimLeft(match[end:], ".")
+		if prefix != "" {
+			if strings.Trim(prefix, "*.") != "" {
+				continue
+			}
+			host = "*." + host
+		} else if strings.EqualFold(host, domain) {
+			continue
+		}
+		subdomains = append(subdomains, host)
+	}
+	return subdomains
 }
 
 // Name returns the name of the source
