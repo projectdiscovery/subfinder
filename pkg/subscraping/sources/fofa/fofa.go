@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,6 +17,8 @@ import (
 
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping"
 )
+
+var portSuffixRE = regexp.MustCompile(`:\d+$`)
 
 type fofaResponse struct {
 	Error   bool     `json:"error"`
@@ -63,7 +66,16 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 		qbase64 := base64.StdEncoding.EncodeToString(fmt.Appendf(nil, "domain=\"%s\"", domain))
 		resp, err := keys.Do(session, func(key apiKey) (*http.Response, error) {
 			stats.Requests++
-			return session.SimpleGet(ctx, fmt.Sprintf("https://fofa.info/api/v1/search/all?full=true&fields=host&page=1&size=10000&email=%s&key=%s&qbase64=%s", key.username, key.secret, qbase64))
+			query := url.Values{
+				"full":    {"true"},
+				"fields":  {"host"},
+				"page":    {"1"},
+				"size":    {"10000"},
+				"email":   {key.username},
+				"key":     {key.secret},
+				"qbase64": {qbase64},
+			}
+			return session.SimpleGet(ctx, "https://fofa.info/api/v1/search/all?"+query.Encode())
 		})
 		if err != nil {
 			results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
@@ -100,10 +112,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 				if strings.HasPrefix(strings.ToLower(subdomain), "http://") || strings.HasPrefix(strings.ToLower(subdomain), "https://") {
 					subdomain = subdomain[strings.Index(subdomain, "//")+2:]
 				}
-				re := regexp.MustCompile(`:\d+$`)
-				if re.MatchString(subdomain) {
-					subdomain = re.ReplaceAllString(subdomain, "")
-				}
+				subdomain = portSuffixRE.ReplaceAllString(subdomain, "")
 				results <- subscraping.Result{Source: s.Name(), Type: subscraping.Subdomain, Value: subdomain}
 				stats.Results++
 			}
