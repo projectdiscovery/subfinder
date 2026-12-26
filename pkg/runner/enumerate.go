@@ -187,6 +187,15 @@ func (r *Runner) EnumerateSingleDomainWithCtx(ctx context.Context, domain string
 
 	outputWriter := NewOutputWriter(r.options.JSON)
 
+	hostSources := sourceMap
+	if r.options.CaptureSources && r.options.RemoveWildcard {
+		// only the hosts that passed the active check are written
+		hostSources = make(map[string]map[string]struct{}, len(foundResults))
+		for host := range foundResults {
+			hostSources[host] = sourceMap[host]
+		}
+	}
+
 	var file *os.File
 
 	if r.domainOutput {
@@ -227,11 +236,11 @@ func (r *Runner) EnumerateSingleDomainWithCtx(ctx context.Context, domain string
 		if r.options.HostIP {
 			err = outputWriter.WriteHostIP(domain, foundResults, writer)
 		} else {
-			if r.options.RemoveWildcard {
-				err = outputWriter.WriteHostNoWildcard(domain, foundResults, writer)
+			if r.options.CaptureSources {
+				err = outputWriter.writeSourceHostEntries(domain, hostSources, uniqueMap, writer)
 			} else {
-				if r.options.CaptureSources {
-					err = outputWriter.writeSourceHostEntries(domain, sourceMap, uniqueMap, writer)
+				if r.options.RemoveWildcard {
+					err = outputWriter.WriteHostNoWildcard(domain, foundResults, writer)
 				} else {
 					err = outputWriter.WriteHost(domain, uniqueMap, writer)
 				}

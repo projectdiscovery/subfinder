@@ -2,10 +2,12 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/miekg/dns"
 	"github.com/projectdiscovery/dnsx/libs/dnsx"
+	"github.com/projectdiscovery/subfinder/v2/pkg/passive"
 	"github.com/projectdiscovery/subfinder/v2/pkg/resolve"
 )
 
@@ -139,5 +142,43 @@ func TestEnumerateMultipleDomainsActiveCancellation(t *testing.T) {
 	}
 	if source.active.Load() != 0 {
 		t.Fatal("source still active after cancellation")
+	}
+}
+
+func TestActiveOutputKeepsCollectedSources(t *testing.T) {
+	values := &valuesSource{values: []string{"www.target.example", "dead.target.example"}}
+	passive.NameSourceMap[values.Name()] = values
+	t.Cleanup(func() { delete(passive.NameSourceMap, values.Name()) })
+	r := delayedRunner(t, 1, &delayedSource{})
+	r.newPassiveAgent = func() *passive.Agent {
+		return passive.New([]string{"benchmark-delay", values.Name()}, nil, false, false)
+	}
+	r.options.RemoveWildcard = true
+	r.options.CaptureSources = true
+	r.options.JSON = true
+	r.resolverClient = activeTestResolver(t, func(w dns.ResponseWriter, request *dns.Msg) {
+		response := new(dns.Msg)
+		response.SetReply(request)
+		switch question := request.Question[0]; {
+		case question.Name != "www.target.example.":
+			response.Rcode = dns.RcodeNameError
+		case question.Qtype == dns.TypeA:
+			answer, _ := dns.NewRR(question.Name + " 60 IN A 192.0.2.1")
+			response.Answer = []dns.RR{answer}
+		}
+		_ = w.WriteMsg(response)
+	})
+	var output strings.Builder
+	if err := r.EnumerateMultipleDomainsWithCtx(context.Background(), strings.NewReader("target.example\n"), []io.Writer{&output}); err != nil {
+		t.Fatal(err)
+	}
+	// the host that does not resolve must stay out, so there is a single line
+	var got jsonSourcesResult
+	if err := json.Unmarshal([]byte(output.String()), &got); err != nil {
+		t.Fatalf("output %q: %v", output.String(), err)
+	}
+	slices.Sort(got.Sources)
+	if got.Host != "www.target.example" || !slices.Equal(got.Sources, []string{"benchmark-delay", values.Name()}) {
+		t.Fatalf("unexpected output %q", output.String())
 	}
 }
