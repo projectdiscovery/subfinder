@@ -73,3 +73,38 @@ func TestSitedossierStopsOnRepeatedNextLink(t *testing.T) {
 	}
 	require.LessOrEqual(t, requests.Load(), int32(3), "a repeated next link was followed again")
 }
+
+// The next-page link repeats the queried domain, so it holds a hyphen for
+// domains such as t-online.de and every punycode domain.
+func TestSitedossierFollowsNextLinkOfHyphenatedDomain(t *testing.T) {
+	for _, domain := range []string{"example.com", "my-example.com", "xn--bcher-kva.example"} {
+		t.Run(domain, func(t *testing.T) {
+			var paths []string
+			transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				paths = append(paths, req.URL.Path)
+				body := "b." + domain
+				if len(paths) == 1 {
+					body = "a." + domain + ` <a href="/parentdomain/` + domain + `/101"><b>Show next 100 items</b></a><br>`
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: req}, nil
+			})
+			extractor, err := subscraping.NewSubdomainExtractor(domain)
+			require.NoError(t, err)
+			session := &subscraping.Session{Client: &http.Client{Transport: transport}, RequestLimiter: immediateLimiter{}, Extractor: extractor}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			ctx = context.WithValue(ctx, subscraping.CtxSourceArg, "sitedossier")
+
+			source := &Source{}
+			var got []string
+			for result := range source.Run(ctx, domain, session) {
+				require.Equal(t, subscraping.Subdomain, result.Type, "%v", result.Error)
+				got = append(got, result.Value)
+			}
+			require.Equal(t, []string{"/parentdomain/" + domain, "/parentdomain/" + domain + "/101"}, paths)
+			require.Contains(t, got, "a."+domain)
+			require.Contains(t, got, "b."+domain)
+		})
+	}
+}
