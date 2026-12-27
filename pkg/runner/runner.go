@@ -237,15 +237,28 @@ func (r *Runner) EnumerateMultipleDomainsWithCtx(ctx context.Context, reader io.
 	}
 
 	scanner := bufio.NewScanner(reader)
+	// One enumeration per distinct domain: the same domain listed twice, or
+	// spelled differently ("Example.COM." and "example.com"), would otherwise
+	// spend the provider quota again and write every host again.
+	seen := make(map[string]struct{})
 
 scan:
 	for ctx.Err() == nil && scanner.Scan() {
 		// sourceSubdomain also drops a port ("example.com:8443"), which
 		// preprocessDomain keeps because resolvers need theirs
 		domain := sourceSubdomain(preprocessDomain(scanner.Text()))
+		// Each normalization trims one root dot, so "example.com..." still ends
+		// with one here. Trim them all: the dedupe key and the domain the worker
+		// enumerates have to be the same name.
+		domain = strings.TrimRight(domain, ".")
 		if domain == "" || (options.ExcludeIps && isIP(domain)) {
 			continue
 		}
+		if _, duplicate := seen[domain]; duplicate {
+			gologger.Debug().Msgf("Skipping already enumerated domain %s", domain)
+			continue
+		}
+		seen[domain] = struct{}{}
 
 		// Validate destinations before spending provider requests. Open the shared
 		// output only after the first accepted domain so empty input has no effects.

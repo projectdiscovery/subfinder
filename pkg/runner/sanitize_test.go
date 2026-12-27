@@ -50,6 +50,8 @@ func TestEnumerateDropsInvalidSourceValues(t *testing.T) {
 		"a,b.example.com",
 		"a..example.com",
 		"bad\x00.example.com",
+		// An internationalized name is not invalid: it is enumerated in its
+		// ASCII form, so it is kept as punycode below.
 		"ünicode.example.com",
 		strings.Repeat("a", 64) + ".example.com",
 		"a/b.example.com",
@@ -77,7 +79,7 @@ func TestEnumerateDropsInvalidSourceValues(t *testing.T) {
 
 	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
 	sort.Strings(lines)
-	require.Equal(t, []string{"_dmarc.example.com", "dot.example.com", "frag.example.com", "legit.example.com", "port.example.com", "query.example.com", "url.example.com", "www.example.com"}, lines)
+	require.Equal(t, []string{"_dmarc.example.com", "dot.example.com", "frag.example.com", "legit.example.com", "port.example.com", "query.example.com", "url.example.com", "www.example.com", "xn--nicode-2ya.example.com"}, lines)
 }
 
 func TestEnumerateDropsPortFromInputDomain(t *testing.T) {
