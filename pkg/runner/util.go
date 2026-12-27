@@ -186,7 +186,10 @@ func isValidSubdomain(s string) bool {
 // normalized once, so "foo.example.com.." and "https://foo.example.com.."
 // keep one dot and are rejected.
 func sourceSubdomain(value string) string {
-	host := sourceHost(strings.TrimSpace(strings.ToLower(value)))
+	// The value is not lowercased here: the IDNA mapping has to see the name as
+	// the source wrote it, because lowercasing first turns U+0130 into an i with
+	// a combining dot. normalizeSubdomain maps the name and lowercases after.
+	host := sourceHost(strings.TrimSpace(value))
 	return replacer.Replace(normalizeSubdomain(host))
 }
 
@@ -194,7 +197,13 @@ func sourceSubdomain(value string) string {
 // from the first "/", "?" or "#", and a numeric port are removed, so a path,
 // query, fragment or port never joins the name.
 func sourceHost(s string) string {
-	s = strings.TrimPrefix(strings.TrimPrefix(s, "http://"), "https://")
+	// The scheme is matched without regard to case, since the value keeps its
+	// case until normalizeSubdomain maps and lowercases it.
+	if len(s) >= 8 && strings.EqualFold(s[:8], "https://") {
+		s = s[8:]
+	} else if len(s) >= 7 && strings.EqualFold(s[:7], "http://") {
+		s = s[7:]
+	}
 	if i := strings.IndexAny(s, "/?#"); i >= 0 {
 		s = s[:i]
 	}
