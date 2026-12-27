@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	jsoniter "github.com/json-iterator/go"
@@ -212,10 +213,13 @@ func writeSourceJSONHost(input string, sourceMap map[string]map[string]struct{},
 	for host, sources := range sourceMap {
 		data.Host = host
 		data.Input = input
+		// A map has no order, so the same host would list its sources in a
+		// different order on every run and two runs of one scan would not diff.
 		keys := make([]string, 0, len(sources))
 		for source := range sources {
 			keys = append(keys, source)
 		}
+		slices.Sort(keys)
 		data.Sources = keys
 		data.WildcardCertificate = hosts[host].WildcardCertificate
 
@@ -234,8 +238,13 @@ func writeSourcePlainHost(_ string, sourceMap map[string]map[string]struct{}, wr
 	for host, sources := range sourceMap {
 		sb.WriteString(host)
 		sb.WriteString(",[")
-		var sourcesString strings.Builder
+		keys := make([]string, 0, len(sources))
 		for source := range sources {
+			keys = append(keys, source)
+		}
+		slices.Sort(keys)
+		var sourcesString strings.Builder
+		for _, source := range keys {
 			sourcesString.WriteString(source)
 			sourcesString.WriteRune(',')
 		}
