@@ -93,13 +93,11 @@ func (r *ResolutionPool) InitWildcards(domain string) error {
 	for range maxWildcardChecks {
 		uid := xid.New().String()
 
+		// a lookup can also fail because of the resolver, so one without
+		// answers doesn't tell that the domain is not a wildcard
 		hosts, _ := r.lookup(r.ctx, uid+"."+domain)
 		if err := r.ctx.Err(); err != nil {
 			return err
-		}
-
-		if len(hosts) == 0 {
-			return fmt.Errorf("%s is not a wildcard domain", domain)
 		}
 
 		// Append all wildcard ips found for domains
@@ -108,6 +106,9 @@ func (r *ResolutionPool) InitWildcards(domain string) error {
 		}
 	}
 
+	if len(r.wildcardIPs) == 0 {
+		return fmt.Errorf("%s is not a wildcard domain", domain)
+	}
 	return nil
 }
 
