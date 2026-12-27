@@ -33,10 +33,6 @@ func (r *Runner) EnumerateSingleDomain(domain string, writers []io.Writer) (map[
 
 // EnumerateSingleDomainWithCtx performs subdomain enumeration against a single domain
 func (r *Runner) EnumerateSingleDomainWithCtx(ctx context.Context, domain string, writers []io.Writer) (map[string]map[string]struct{}, error) {
-	// A library caller can pass a domain as it was typed. The wildcard probes,
-	// the sources and the output all work on the normalized form, so normalize
-	// it before its first use.
-	domain = preprocessDomain(domain)
 	gologger.Info().Msgf("Enumerating subdomains for %s\n", domain)
 
 	// Check if the user has asked to remove wildcards explicitly.

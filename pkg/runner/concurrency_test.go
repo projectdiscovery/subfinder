@@ -149,7 +149,7 @@ func TestEnumerateMultipleDomainsCallbacksAndFiles(t *testing.T) {
 			var calls []string
 			r.options.ResultCallback = func(entry *resolve.HostEntry) { calls = append(calls, entry.Host) }
 			var first, second strings.Builder
-			input := "one.example\ntwo.example\nthree.example\nfour.example\n"
+			input := "one.example\ntwo.example\none.example\nthree.example\n"
 			if err := r.EnumerateMultipleDomainsWithCtx(context.Background(), strings.NewReader(input), []io.Writer{&first, &second}); err != nil {
 				t.Fatal(err)
 			}

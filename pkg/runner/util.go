@@ -3,8 +3,6 @@ package runner
 import (
 	"strings"
 
-	"golang.org/x/net/idna"
-
 	fileutil "github.com/projectdiscovery/utils/file"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 )
@@ -58,98 +56,25 @@ func trimEntry(s string) string {
 }
 
 func preprocessDomain(s string) string {
-	s = trimEntry(s)
+	s = strings.ToLower(trimEntry(s))
 	// Strip a leading http(s):// scheme and any path/query/fragment so entries
 	// pasted as URLs (e.g. "https://8.8.8.8/foo?a=b") normalize to a bare host
-	// usable by dnsx instead of silently failing. The scheme is matched without
-	// regard to case, the rest of the name is lowercased below.
-	if len(s) >= 8 && strings.EqualFold(s[:8], "https://") {
-		s = s[8:]
-	} else if len(s) >= 7 && strings.EqualFold(s[:7], "http://") {
-		s = s[7:]
-	}
+	// usable by dnsx instead of silently failing.
+	s = strings.TrimPrefix(s, "https://")
+	s = strings.TrimPrefix(s, "http://")
 	if idx := strings.IndexAny(s, "/?#"); idx != -1 {
 		s = s[:idx]
 	}
 	// Drop the root label of an FQDN ("example.com.") so the enumerator's
-	// suffix check matches the normalized hosts reported by sources. The
-	// ideographic full stops are folded first, because the IDNA mapping would
-	// otherwise turn one into the root dot this trim has already passed.
-	s = strings.TrimSuffix(foldIDNSeparators(s), ".")
-	// The IDNA mapping has to see the name as it was written: lowercasing first
-	// turns U+0130 into "i" plus a combining dot, so "İ.com" would become
-	// "i.com" instead of the "xn--i-9bb.com" the mapping gives.
-	s = toASCII(s)
-	return strings.ToLower(s)
-}
-
-// idnSeparators are the full-stop characters the IDNA mapping folds to a dot,
-// such as the ideographic full stop a name copied from a web page can end with.
-var idnSeparators = strings.NewReplacer("\u3002", ".", "\uff0e", ".", "\uff61", ".")
-
-// foldIDNSeparators replaces the non-ASCII full stops with a dot, so a trailing
-// one is trimmed like the root dot it stands for.
-func foldIDNSeparators(s string) string {
-	if isASCII(s) {
-		return s
-	}
-	return idnSeparators.Replace(s)
-}
-
-// toASCII returns the ASCII (punycode) form of an internationalized name, and
-// s unchanged when it is already ASCII or cannot be converted. Sources report
-// internationalized names in either form, and an input domain may be typed in
-// either, so both are folded to the ASCII form that DNS and the sources use.
-// Only the labels that need converting are converted, so a wildcard or an
-// underscore label, which the lookup profile rejects as a disallowed rune but
-// subfinder accepts, is kept as it is.
-func toASCII(s string) string {
-	if isASCII(s) {
-		return s
-	}
-
-	labels := strings.Split(idnSeparators.Replace(s), ".")
-	converted := false
-
-	for i, label := range labels {
-		if isASCII(label) {
-			continue
-		}
-
-		ascii, err := idna.Lookup.ToASCII(label)
-		if err != nil || !isASCII(ascii) {
-			// A label with no ASCII form leaves the whole name as it was, so the
-			// ordinary validation decides about it.
-			return s
-		}
-
-		labels[i] = ascii
-		converted = true
-	}
-
-	if !converted {
-		return s
-	}
-
-	return strings.Join(labels, ".")
-}
-
-func isASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
-			return false
-		}
-	}
-	return true
+	// suffix check matches the normalized hosts reported by sources.
+	return strings.TrimSuffix(s, ".")
 }
 
 // normalizeSubdomain normalizes a subdomain reported by a source. Sources
 // reporting hosts verbatim keep the FQDN trailing dot or mixed case, which
 // the domain suffix check in the enumerator would otherwise reject.
 func normalizeSubdomain(s string) string {
-	s = strings.TrimSuffix(strings.TrimSpace(foldIDNSeparators(s)), ".")
-	s = toASCII(s)
-	return strings.ToLower(s)
+	return strings.TrimSuffix(strings.TrimSpace(strings.ToLower(s)), ".")
 }
 
 // isValidSubdomain reports whether s is a valid DNS hostname under RFC 1123 / RFC 952.

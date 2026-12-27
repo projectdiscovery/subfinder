@@ -37,16 +37,6 @@ func TestPreprocessDomain(t *testing.T) {
 		{"utf8 bom", "\ufeffexample.com", "example.com"},
 		{"utf8 bom and scheme", "\ufeffhttps://Example.com/path", "example.com"},
 		{"utf8 bom comment", "\ufeff# a comment", ""},
-		{"idn", "münchen.de", "xn--mnchen-3ya.de"},
-		{"idn uppercase", "MÜNCHEN.de", "xn--mnchen-3ya.de"},
-		{"idn with scheme and path", "https://München.DE/path", "xn--mnchen-3ya.de"},
-		{"idn with trailing dot", "münchen.de.", "xn--mnchen-3ya.de"},
-		{"idn wildcard label", "*.münchen.de", "*.xn--mnchen-3ya.de"},
-		{"idn underscore label", "_dmarc.münchen.de", "_dmarc.xn--mnchen-3ya.de"},
-		{"idn ideographic full stop", "münchen.de。", "xn--mnchen-3ya.de"},
-		{"idn dotted capital i", "İ.com", "xn--i-9bb.com"},
-		{"idn dotted capital i with scheme", "https://İ.com/x", "xn--i-9bb.com"},
-		{"punycode kept", "xn--mnchen-3ya.de", "xn--mnchen-3ya.de"},
 		{"empty", "", ""},
 	}
 	for _, tt := range tests {
@@ -72,12 +62,6 @@ func TestNormalizeSubdomain(t *testing.T) {
 		{"wildcard and trailing dot", "*.sub.example.com.", "*.sub.example.com"},
 		{"surrounding whitespace", "  www.example.com  ", "www.example.com"},
 		{"surrounding newlines and tabs", "\t\nwww.example.com\n", "www.example.com"},
-		{"idn", "a.münchen.de", "a.xn--mnchen-3ya.de"},
-		{"idn uppercase and trailing dot", "A.MÜNCHEN.DE.", "a.xn--mnchen-3ya.de"},
-		{"idn wildcard and underscore labels", "*.a._dmarc.münchen.de", "*.a._dmarc.xn--mnchen-3ya.de"},
-		{"idn ideographic full stop", "a.münchen.de。", "a.xn--mnchen-3ya.de"},
-		{"idn dotted capital i", "İ.com", "xn--i-9bb.com"},
-		{"punycode kept", "a.xn--mnchen-3ya.de", "a.xn--mnchen-3ya.de"},
 		{"empty", "", ""},
 	}
 	for _, tt := range tests {
@@ -166,53 +150,6 @@ func TestSubdomainPassesDomainGate(t *testing.T) {
 		if strings.HasSuffix(subdomain, "."+domain) && isValidSubdomain(subdomain) {
 			t.Fatalf("expected %q to be rejected by the domain gate, got %q", value, subdomain)
 		}
-	}
-}
-
-// A source reports an internationalized name in either form, and the input
-// domain may be typed in either form: both have to reach the same host.
-func TestIDNValuesPassTheDomainGate(t *testing.T) {
-	for _, domain := range []string{"münchen.de", "xn--mnchen-3ya.de"} {
-		gate := "." + preprocessDomain(domain)
-		for _, value := range []string{"a.münchen.de", "a.xn--mnchen-3ya.de", "A.MÜNCHEN.DE.", "https://a.münchen.de/path"} {
-			subdomain := sourceSubdomain(value)
-			if subdomain != "a.xn--mnchen-3ya.de" {
-				t.Fatalf("sourceSubdomain(%q) = %q, want the punycode host", value, subdomain)
-			}
-			if !strings.HasSuffix(subdomain, gate) || !isValidSubdomain(subdomain) {
-				t.Fatalf("%q did not pass the domain gate for %q", value, domain)
-			}
-		}
-	}
-}
-
-// A wildcard or underscore label is not converted away: the lookup profile
-// rejects it as a disallowed rune, but subfinder accepts it as a host label.
-func TestToASCIIKeepsWildcardAndUnderscoreLabels(t *testing.T) {
-	tests := map[string]string{
-		"*.a.münchen.de":       "*.a.xn--mnchen-3ya.de",
-		"_dmarc.münchen.de":    "_dmarc.xn--mnchen-3ya.de",
-		"a_b.c.münchen.de":     "a_b.c.xn--mnchen-3ya.de",
-		"_sip._tcp.münchen.de": "_sip._tcp.xn--mnchen-3ya.de",
-	}
-	for in, want := range tests {
-		if got := toASCII(in); got != want {
-			t.Fatalf("toASCII(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
-// A name that cannot be converted is left as it is, so the ordinary validation
-// still decides about it instead of the name being dropped or rewritten.
-func TestToASCIIKeepsUnconvertibleNames(t *testing.T) {
-	// A no-break space has no ASCII form in a host name, so the name cannot be
-	// converted.
-	name := "a\u00a0.example.com"
-	if got := toASCII(name); got != name {
-		t.Fatalf("toASCII(%q) = %q, want the name unchanged", name, got)
-	}
-	if isValidSubdomain(normalizeSubdomain(name)) {
-		t.Fatal("a name that cannot be converted must not pass validation")
 	}
 }
 
