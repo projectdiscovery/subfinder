@@ -293,6 +293,9 @@ func TestSourceSubdomainStripsBulletBeforeMapping(t *testing.T) {
 		"www.example.com•":  "www.example.com",
 		"*.a.example.com":   "a.example.com",
 		"•a.münchen.de":     "a.xn--mnchen-3ya.de",
+		"*。a.example.com":   "a.example.com",
+		"•。a.example.com":   "a.example.com",
+		"*．a.example.com":   "a.example.com",
 	}
 	for in, want := range tests {
 		if got := sourceSubdomain(in); got != want {

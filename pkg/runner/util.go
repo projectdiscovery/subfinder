@@ -192,7 +192,9 @@ func sourceSubdomain(value string) string {
 	host := sourceHost(strings.TrimSpace(value))
 	// The bullet and wildcard markers go before the mapping: the lookup profile
 	// accepts the bullet and would encode it into an xn-- label.
-	return normalizeSubdomain(replacer.Replace(host))
+	// The full-stop variants are folded first, so "*。" is the "*." the replacer
+	// matches.
+	return normalizeSubdomain(replacer.Replace(foldIDNSeparators(host)))
 }
 
 // sourceHost returns the host part of a source value: a URL scheme, everything
