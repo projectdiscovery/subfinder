@@ -74,6 +74,7 @@ func TestNormalizeSubdomain(t *testing.T) {
 		{"surrounding newlines and tabs", "\t\nwww.example.com\n", "www.example.com"},
 		{"idn", "a.münchen.de", "a.xn--mnchen-3ya.de"},
 		{"idn uppercase and trailing dot", "A.MÜNCHEN.DE.", "a.xn--mnchen-3ya.de"},
+		{"idn uppercase dotted capital i label", "A.İ.münchen.de", "a.xn--i-9bb.xn--mnchen-3ya.de"},
 		{"idn wildcard and underscore labels", "*.a._dmarc.münchen.de", "*.a._dmarc.xn--mnchen-3ya.de"},
 		{"idn ideographic full stop", "a.münchen.de。", "a.xn--mnchen-3ya.de"},
 		{"idn dotted capital i", "İ.com", "xn--i-9bb.com"},
@@ -198,6 +199,16 @@ func TestToASCIIKeepsWildcardAndUnderscoreLabels(t *testing.T) {
 	for in, want := range tests {
 		if got := toASCII(in); got != want {
 			t.Fatalf("toASCII(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A source value is not lowercased before the IDNA mapping, so a label such as
+// İ converts to its own punycode form instead of becoming a plain "i".
+func TestSourceSubdomainKeepsCaseForIDNMapping(t *testing.T) {
+	for _, value := range []string{"A.İ.münchen.de", "https://A.İ.münchen.de/path", "  A.İ.münchen.de.  "} {
+		if got := sourceSubdomain(value); got != "a.xn--i-9bb.xn--mnchen-3ya.de" {
+			t.Fatalf("sourceSubdomain(%q) = %q, want a.xn--i-9bb.xn--mnchen-3ya.de", value, got)
 		}
 	}
 }
