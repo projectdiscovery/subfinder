@@ -284,3 +284,19 @@ func TestLoadFromFileKeepsDoHResolvers(t *testing.T) {
 		})
 	}
 }
+
+func TestSourceSubdomainStripsBulletBeforeMapping(t *testing.T) {
+	tests := map[string]string{
+		"•www.example.com":  "www.example.com",
+		"•.sub.example.com": "sub.example.com",
+		"a•b.example.com":   "ab.example.com",
+		"www.example.com•":  "www.example.com",
+		"*.a.example.com":   "a.example.com",
+		"•a.münchen.de":     "a.xn--mnchen-3ya.de",
+	}
+	for in, want := range tests {
+		if got := sourceSubdomain(in); got != want {
+			t.Errorf("sourceSubdomain(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

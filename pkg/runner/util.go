@@ -190,7 +190,9 @@ func sourceSubdomain(value string) string {
 	// the source wrote it, because lowercasing first turns U+0130 into an i with
 	// a combining dot. normalizeSubdomain maps the name and lowercases after.
 	host := sourceHost(strings.TrimSpace(value))
-	return replacer.Replace(normalizeSubdomain(host))
+	// The bullet and wildcard markers go before the mapping: the lookup profile
+	// accepts the bullet and would encode it into an xn-- label.
+	return normalizeSubdomain(replacer.Replace(host))
 }
 
 // sourceHost returns the host part of a source value: a URL scheme, everything
