@@ -115,36 +115,37 @@ func (s *Source) enumerate(ctx context.Context, searchURL string, tokens *Tokens
 	// Initial request to GitHub search
 	run.requests.Add(1)
 	resp, err := session.Get(ctx, searchURL, "", headers)
-	isForbidden := resp != nil && resp.StatusCode == http.StatusForbidden
-	if err != nil && !isForbidden {
+	if err != nil {
+		// Retry on primary (X-Ratelimit-Remaining: 0) or secondary (Retry-After) rate-limit 403s.
+		if resp != nil && resp.StatusCode == http.StatusForbidden {
+			ratelimitRemaining, remainingErr := strconv.ParseInt(resp.Header.Get("X-Ratelimit-Remaining"), 10, 64)
+			retryAfterHeader := resp.Header.Get("Retry-After")
+			if (remainingErr == nil && ratelimitRemaining == 0) || retryAfterHeader != "" {
+				retryAfterSeconds, _ := strconv.ParseInt(retryAfterHeader, 10, 64)
+				tokens.setCurrentTokenExceeded(retryAfterSeconds)
+				session.DiscardHTTPResponse(resp)
+
+				// Tokens.Get hands the pool out round robin without skipping the ones
+				// already marked exceeded, so when every token is rate limited this
+				// retry had nothing to stop it: one stack frame per 403, recursing
+				// until the process died with a stack overflow. Give each token one
+				// attempt at this URL, then report the rate limit and let the run end.
+				if retries+1 >= len(tokens.pool) {
+					results <- subscraping.Result{
+						Source: s.Name(), Type: subscraping.Error,
+						Error: fmt.Errorf("github rate limit reached on every token, results may be incomplete"),
+					}
+					run.errors.Add(1)
+					return
+				}
+
+				s.enumerate(ctx, searchURL, tokens, session, results, run, retries+1)
+				return
+			}
+		}
 		results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
 		run.errors.Add(1)
 		session.DiscardHTTPResponse(resp)
-		return
-	}
-
-	// Retry enumerarion after Retry-After seconds on rate limit abuse detected
-	ratelimitRemaining, _ := strconv.ParseInt(resp.Header.Get("X-Ratelimit-Remaining"), 10, 64)
-	if isForbidden && ratelimitRemaining == 0 {
-		retryAfterSeconds, _ := strconv.ParseInt(resp.Header.Get("Retry-After"), 10, 64)
-		tokens.setCurrentTokenExceeded(retryAfterSeconds)
-		session.DiscardHTTPResponse(resp)
-
-		// Tokens.Get hands the pool out round robin without skipping the ones
-		// already marked exceeded, so when every token is rate limited this
-		// retry had nothing to stop it: one stack frame per 403, recursing
-		// until the process died with a stack overflow. Give each token one
-		// attempt at this URL, then report the rate limit and let the run end.
-		if retries+1 >= len(tokens.pool) {
-			results <- subscraping.Result{
-				Source: s.Name(), Type: subscraping.Error,
-				Error: fmt.Errorf("github rate limit reached on every token, results may be incomplete"),
-			}
-			run.errors.Add(1)
-			return
-		}
-
-		s.enumerate(ctx, searchURL, tokens, session, results, run, retries+1)
 		return
 	}
 
