@@ -68,25 +68,62 @@ func preprocessDomain(s string) string {
 		s = s[:idx]
 	}
 	// Drop the root label of an FQDN ("example.com.") so the enumerator's
-	// suffix check matches the normalized hosts reported by sources.
-	s = strings.TrimSuffix(s, ".")
-	// DNS, the sources and the suffix check all work on ASCII names, so an
-	// internationalized domain has to be queried in its punycode form.
+	// suffix check matches the normalized hosts reported by sources. The
+	// ideographic full stops are folded first, because the IDNA mapping would
+	// otherwise turn one into the root dot this trim has already passed.
+	s = strings.TrimSuffix(foldIDNSeparators(s), ".")
 	return toASCII(s)
+}
+
+// idnSeparators are the full-stop characters the IDNA mapping folds to a dot,
+// such as the ideographic full stop a name copied from a web page can end with.
+var idnSeparators = strings.NewReplacer("\u3002", ".", "\uff0e", ".", "\uff61", ".")
+
+// foldIDNSeparators replaces the non-ASCII full stops with a dot, so a trailing
+// one is trimmed like the root dot it stands for.
+func foldIDNSeparators(s string) string {
+	if isASCII(s) {
+		return s
+	}
+	return idnSeparators.Replace(s)
 }
 
 // toASCII returns the ASCII (punycode) form of an internationalized name, and
 // s unchanged when it is already ASCII or cannot be converted. Sources report
 // internationalized names in either form, and an input domain may be typed in
 // either, so both are folded to the ASCII form that DNS and the sources use.
+// Only the labels that need converting are converted, so a wildcard or an
+// underscore label, which the lookup profile rejects as a disallowed rune but
+// subfinder accepts, is kept as it is.
 func toASCII(s string) string {
 	if isASCII(s) {
 		return s
 	}
-	if ascii, err := idna.Lookup.ToASCII(s); err == nil {
-		return ascii
+
+	labels := strings.Split(idnSeparators.Replace(s), ".")
+	converted := false
+
+	for i, label := range labels {
+		if isASCII(label) {
+			continue
+		}
+
+		ascii, err := idna.Lookup.ToASCII(label)
+		if err != nil || !isASCII(ascii) {
+			// A label with no ASCII form leaves the whole name as it was, so the
+			// ordinary validation decides about it.
+			return s
+		}
+
+		labels[i] = ascii
+		converted = true
 	}
-	return s
+
+	if !converted {
+		return s
+	}
+
+	return strings.Join(labels, ".")
 }
 
 func isASCII(s string) bool {
@@ -102,7 +139,7 @@ func isASCII(s string) bool {
 // reporting hosts verbatim keep the FQDN trailing dot or mixed case, which
 // the domain suffix check in the enumerator would otherwise reject.
 func normalizeSubdomain(s string) string {
-	s = strings.TrimSuffix(strings.TrimSpace(strings.ToLower(s)), ".")
+	s = strings.TrimSuffix(strings.TrimSpace(strings.ToLower(foldIDNSeparators(s))), ".")
 	return toASCII(s)
 }
 

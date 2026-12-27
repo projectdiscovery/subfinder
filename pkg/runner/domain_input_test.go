@@ -94,6 +94,29 @@ func TestIDNDomainIsEnumeratedInASCII(t *testing.T) {
 	require.Equal(t, []string{"a.xn--mnchen-3ya.de", "b.xn--mnchen-3ya.de"}, sortedLines(out.String()))
 }
 
+// A library caller can hand in a domain as typed; the sources, the wildcard
+// probes and the output then work on the normalized form.
+func TestEnumerateSingleDomainNormalizesInput(t *testing.T) {
+	source := &countingSource{name: "test-sdk", hosts: []string{"a.münchen.de", "*.b.münchen.de", "_dmarc.münchen.de"}}
+	name := source.Name()
+	passive.NameSourceMap[name] = source
+	t.Cleanup(func() { delete(passive.NameSourceMap, name) })
+
+	runner := &Runner{
+		options:         &Options{Threads: 1, Timeout: 5, MaxEnumerationTime: 1},
+		passiveAgent:    passive.New([]string{name}, nil, false, false),
+		newPassiveAgent: func() *passive.Agent { return passive.New([]string{name}, nil, false, false) },
+	}
+
+	var out strings.Builder
+	if _, err := runner.EnumerateSingleDomainWithCtx(context.Background(), "münchen.de", []io.Writer{&out}); err != nil {
+		t.Fatal(err)
+	}
+
+	require.Equal(t, []string{"xn--mnchen-3ya.de"}, source.domains())
+	require.Equal(t, []string{"_dmarc.xn--mnchen-3ya.de", "a.xn--mnchen-3ya.de", "b.xn--mnchen-3ya.de"}, sortedLines(out.String()))
+}
+
 // The same domain listed twice, or spelled with a trailing dot, mixed case or a
 // leading wildcard, is one enumeration: repeating it spends the provider quota
 // again and writes every host again.

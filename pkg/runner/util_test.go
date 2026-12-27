@@ -41,6 +41,9 @@ func TestPreprocessDomain(t *testing.T) {
 		{"idn uppercase", "MÜNCHEN.de", "xn--mnchen-3ya.de"},
 		{"idn with scheme and path", "https://München.DE/path", "xn--mnchen-3ya.de"},
 		{"idn with trailing dot", "münchen.de.", "xn--mnchen-3ya.de"},
+		{"idn wildcard label", "*.münchen.de", "*.xn--mnchen-3ya.de"},
+		{"idn underscore label", "_dmarc.münchen.de", "_dmarc.xn--mnchen-3ya.de"},
+		{"idn ideographic full stop", "münchen.de。", "xn--mnchen-3ya.de"},
 		{"punycode kept", "xn--mnchen-3ya.de", "xn--mnchen-3ya.de"},
 		{"empty", "", ""},
 	}
@@ -69,6 +72,8 @@ func TestNormalizeSubdomain(t *testing.T) {
 		{"surrounding newlines and tabs", "\t\nwww.example.com\n", "www.example.com"},
 		{"idn", "a.münchen.de", "a.xn--mnchen-3ya.de"},
 		{"idn uppercase and trailing dot", "A.MÜNCHEN.DE.", "a.xn--mnchen-3ya.de"},
+		{"idn wildcard and underscore labels", "*.a._dmarc.münchen.de", "*.a._dmarc.xn--mnchen-3ya.de"},
+		{"idn ideographic full stop", "a.münchen.de。", "a.xn--mnchen-3ya.de"},
 		{"punycode kept", "a.xn--mnchen-3ya.de", "a.xn--mnchen-3ya.de"},
 		{"empty", "", ""},
 	}
@@ -174,6 +179,22 @@ func TestIDNValuesPassTheDomainGate(t *testing.T) {
 			if !strings.HasSuffix(subdomain, gate) || !isValidSubdomain(subdomain) {
 				t.Fatalf("%q did not pass the domain gate for %q", value, domain)
 			}
+		}
+	}
+}
+
+// A wildcard or underscore label is not converted away: the lookup profile
+// rejects it as a disallowed rune, but subfinder accepts it as a host label.
+func TestToASCIIKeepsWildcardAndUnderscoreLabels(t *testing.T) {
+	tests := map[string]string{
+		"*.a.münchen.de":       "*.a.xn--mnchen-3ya.de",
+		"_dmarc.münchen.de":    "_dmarc.xn--mnchen-3ya.de",
+		"a_b.c.münchen.de":     "a_b.c.xn--mnchen-3ya.de",
+		"_sip._tcp.münchen.de": "_sip._tcp.xn--mnchen-3ya.de",
+	}
+	for in, want := range tests {
+		if got := toASCII(in); got != want {
+			t.Fatalf("toASCII(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
