@@ -125,7 +125,7 @@ func TestDuplicateInputDomainsAreEnumeratedOnce(t *testing.T) {
 	runner := newCountingRunner(t, source, &Options{})
 
 	var out strings.Builder
-	domains := "example.com\nExample.COM.\nexample.com\n*.example.com\n"
+	domains := "example.com\nExample.COM.\nexample.com\n*.example.com\nexample.com...\n"
 	require.NoError(t, runner.EnumerateMultipleDomainsWithCtx(context.Background(), strings.NewReader(domains), []io.Writer{&out}))
 
 	require.EqualValues(t, 1, source.runs.Load())

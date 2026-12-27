@@ -44,6 +44,8 @@ func TestPreprocessDomain(t *testing.T) {
 		{"idn wildcard label", "*.münchen.de", "*.xn--mnchen-3ya.de"},
 		{"idn underscore label", "_dmarc.münchen.de", "_dmarc.xn--mnchen-3ya.de"},
 		{"idn ideographic full stop", "münchen.de。", "xn--mnchen-3ya.de"},
+		{"idn dotted capital i", "İ.com", "xn--i-9bb.com"},
+		{"idn dotted capital i with scheme", "https://İ.com/x", "xn--i-9bb.com"},
 		{"punycode kept", "xn--mnchen-3ya.de", "xn--mnchen-3ya.de"},
 		{"empty", "", ""},
 	}
@@ -74,6 +76,7 @@ func TestNormalizeSubdomain(t *testing.T) {
 		{"idn uppercase and trailing dot", "A.MÜNCHEN.DE.", "a.xn--mnchen-3ya.de"},
 		{"idn wildcard and underscore labels", "*.a._dmarc.münchen.de", "*.a._dmarc.xn--mnchen-3ya.de"},
 		{"idn ideographic full stop", "a.münchen.de。", "a.xn--mnchen-3ya.de"},
+		{"idn dotted capital i", "İ.com", "xn--i-9bb.com"},
 		{"punycode kept", "a.xn--mnchen-3ya.de", "a.xn--mnchen-3ya.de"},
 		{"empty", "", ""},
 	}

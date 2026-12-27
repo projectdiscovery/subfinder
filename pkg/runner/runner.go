@@ -247,6 +247,10 @@ scan:
 		// sourceSubdomain also drops a port ("example.com:8443"), which
 		// preprocessDomain keeps because resolvers need theirs
 		domain := sourceSubdomain(preprocessDomain(scanner.Text()))
+		// Each normalization trims one root dot, so "example.com..." still ends
+		// with one here. Trim them all: the dedupe key and the domain the worker
+		// enumerates have to be the same name.
+		domain = strings.TrimRight(domain, ".")
 		if domain == "" || (options.ExcludeIps && isIP(domain)) {
 			continue
 		}

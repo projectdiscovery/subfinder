@@ -58,12 +58,16 @@ func trimEntry(s string) string {
 }
 
 func preprocessDomain(s string) string {
-	s = strings.ToLower(trimEntry(s))
+	s = trimEntry(s)
 	// Strip a leading http(s):// scheme and any path/query/fragment so entries
 	// pasted as URLs (e.g. "https://8.8.8.8/foo?a=b") normalize to a bare host
-	// usable by dnsx instead of silently failing.
-	s = strings.TrimPrefix(s, "https://")
-	s = strings.TrimPrefix(s, "http://")
+	// usable by dnsx instead of silently failing. The scheme is matched without
+	// regard to case, the rest of the name is lowercased below.
+	if len(s) >= 8 && strings.EqualFold(s[:8], "https://") {
+		s = s[8:]
+	} else if len(s) >= 7 && strings.EqualFold(s[:7], "http://") {
+		s = s[7:]
+	}
 	if idx := strings.IndexAny(s, "/?#"); idx != -1 {
 		s = s[:idx]
 	}
@@ -72,7 +76,11 @@ func preprocessDomain(s string) string {
 	// ideographic full stops are folded first, because the IDNA mapping would
 	// otherwise turn one into the root dot this trim has already passed.
 	s = strings.TrimSuffix(foldIDNSeparators(s), ".")
-	return toASCII(s)
+	// The IDNA mapping has to see the name as it was written: lowercasing first
+	// turns U+0130 into "i" plus a combining dot, so "İ.com" would become
+	// "i.com" instead of the "xn--i-9bb.com" the mapping gives.
+	s = toASCII(s)
+	return strings.ToLower(s)
 }
 
 // idnSeparators are the full-stop characters the IDNA mapping folds to a dot,
@@ -139,8 +147,9 @@ func isASCII(s string) bool {
 // reporting hosts verbatim keep the FQDN trailing dot or mixed case, which
 // the domain suffix check in the enumerator would otherwise reject.
 func normalizeSubdomain(s string) string {
-	s = strings.TrimSuffix(strings.TrimSpace(strings.ToLower(foldIDNSeparators(s))), ".")
-	return toASCII(s)
+	s = strings.TrimSuffix(strings.TrimSpace(foldIDNSeparators(s)), ".")
+	s = toASCII(s)
+	return strings.ToLower(s)
 }
 
 // isValidSubdomain reports whether s is a valid DNS hostname under RFC 1123 / RFC 952.
