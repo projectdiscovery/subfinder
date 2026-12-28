@@ -2,9 +2,12 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -134,4 +137,79 @@ func TestGithubReadsLineAtLimit(t *testing.T) {
 		got = append(got, result.Value)
 	}
 	require.ElementsMatch(t, []string{"long.example.com", "after.example.com"}, got)
+}
+
+// Non-rate-limit 403 responses (remaining quota > 0 or missing rate-limit
+// headers) must report StatusCodeError instead of decoding the JSON error body
+// as an empty result or retrying all tokens as rate-limited. A 403 with
+// Retry-After still rotates to the next token.
+func TestGithub403Handling(t *testing.T) {
+	newSession := func(t *testing.T, handler http.HandlerFunc) (*subscraping.Session, *Source) {
+		t.Helper()
+		srv := httptest.NewServer(handler)
+		t.Cleanup(srv.Close)
+		target, err := url.Parse(srv.URL)
+		require.NoError(t, err)
+		tr := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			c := req.Clone(req.Context())
+			c.URL.Scheme, c.URL.Host = target.Scheme, target.Host
+			return http.DefaultTransport.RoundTrip(c)
+		})
+		ext, err := subscraping.NewSubdomainExtractor("example.com")
+		require.NoError(t, err)
+		src := &Source{}
+		src.AddApiKeys([]string{"token-a", "token-b"})
+		return &subscraping.Session{Client: &http.Client{Transport: tr, Timeout: 5 * time.Second}, RequestLimiter: immediateLimiter{}, Extractor: ext}, src
+	}
+
+	for _, tc := range []struct {
+		name      string
+		remaining string
+	}{
+		{"remaining quota above zero", "29"},
+		{"missing rate-limit header", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var hits atomic.Int32
+			session, src := newSession(t, func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				if tc.remaining != "" {
+					w.Header().Set("X-Ratelimit-Remaining", tc.remaining)
+				}
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"message":"Resource not accessible by personal access token"}`))
+			})
+			ctx := context.WithValue(context.Background(), subscraping.CtxSourceArg, src.Name())
+			var errs []error
+			for res := range src.Run(ctx, "example.com", session) {
+				if res.Type == subscraping.Error {
+					errs = append(errs, res.Error)
+				}
+			}
+			require.Len(t, errs, 1)
+			var statusErr *subscraping.StatusCodeError
+			require.True(t, errors.As(errs[0], &statusErr), "got %v, want *subscraping.StatusCodeError", errs[0])
+			require.Equal(t, http.StatusForbidden, statusErr.StatusCode)
+			require.Equal(t, int32(1), hits.Load())
+		})
+	}
+
+	t.Run("secondary rate limit retries next token", func(t *testing.T) {
+		var hits atomic.Int32
+		session, src := newSession(t, func(w http.ResponseWriter, r *http.Request) {
+			if hits.Add(1) == 1 {
+				w.Header().Set("X-Ratelimit-Remaining", "29")
+				w.Header().Set("Retry-After", "0")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"message":"You have exceeded a secondary rate limit"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"total_count":0,"items":[]}`))
+		})
+		ctx := context.WithValue(context.Background(), subscraping.CtxSourceArg, src.Name())
+		for res := range src.Run(ctx, "example.com", session) {
+			require.NotEqual(t, subscraping.Error, res.Type, "unexpected error: %v", res.Error)
+		}
+		require.Equal(t, int32(2), hits.Load())
+	})
 }
