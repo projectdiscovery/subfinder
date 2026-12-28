@@ -47,6 +47,16 @@ func LimitResponseBody(response *http.Response, maxSize int64) {
 	}
 }
 
+// ParseProxy parses a proxy URL and rejects one without a host. The error does
+// not repeat the value, because it may hold a password.
+func ParseProxy(proxy string) (*url.URL, error) {
+	proxyURL, err := url.Parse(proxy)
+	if err != nil || proxyURL.Host == "" {
+		return nil, errors.New("invalid proxy: expected a URL such as http://127.0.0.1:8080")
+	}
+	return proxyURL, nil
+}
+
 // NewSession creates a new session object for a domain
 func NewSession(domain string, proxy string, multiRateLimiter *ratelimit.MultiLimiter, timeout int) (*Session, error) {
 	Transport := &http.Transport{
@@ -64,13 +74,11 @@ func NewSession(domain string, proxy string, multiRateLimiter *ratelimit.MultiLi
 
 	// Add proxy
 	if proxy != "" {
-		proxyURL, _ := url.Parse(proxy)
-		if proxyURL == nil {
-			// Log warning but continue anyway
-			gologger.Warning().Msgf("Invalid proxy provided: %s", proxy)
-		} else {
-			Transport.Proxy = http.ProxyURL(proxyURL)
+		proxyURL, err := ParseProxy(proxy)
+		if err != nil {
+			return nil, err
 		}
+		Transport.Proxy = http.ProxyURL(proxyURL)
 	}
 
 	client := &http.Client{
