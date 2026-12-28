@@ -67,9 +67,22 @@ func preprocessDomain(s string) string {
 		s = s[8:]
 	} else if len(s) >= 7 && strings.EqualFold(s[:7], "http://") {
 		s = s[7:]
+	} else if idx := strings.Index(s, "://"); idx > 0 && isScheme(s[:idx]) {
+		// Any other scheme ("ftp://example.com", "wss://example.com") is a URL too,
+		// and leaving it on made "ftp:" the domain the enumerator looked up.
+		s = s[idx+3:]
+	} else if strings.HasPrefix(s, "//") {
+		// A protocol-relative URL names the same host as its absolute form.
+		s = s[2:]
 	}
 	if idx := strings.IndexAny(s, "/?#"); idx != -1 {
 		s = s[:idx]
+	}
+	// Credentials in a URL belong to the user, not to the name: left in place they
+	// became the domain, so the provider was asked about "user:pass@example.com"
+	// and -oD wrote an output file named after it.
+	if idx := strings.LastIndex(s, "@"); idx != -1 {
+		s = s[idx+1:]
 	}
 	// Drop the root label of an FQDN ("example.com.") so the enumerator's
 	// suffix check matches the normalized hosts reported by sources. The
@@ -223,6 +236,25 @@ func isPort(s string) bool {
 	}
 	for _, c := range s {
 		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// isScheme reports whether s has the shape of a URL scheme: a letter followed by
+// letters, digits, "+", "-" or ".".
+func isScheme(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isLetter := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+		if i == 0 && !isLetter {
+			return false
+		}
+		if !isLetter && !(c >= '0' && c <= '9') && c != '+' && c != '-' && c != '.' {
 			return false
 		}
 	}
