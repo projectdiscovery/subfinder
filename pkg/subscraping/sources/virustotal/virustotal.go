@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"sync"
 	"time"
@@ -67,13 +68,13 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 				return
 			default:
 			}
-			var url = fmt.Sprintf("https://www.virustotal.com/api/v3/domains/%s/subdomains?limit=40", domain)
+			requestURL := fmt.Sprintf("https://www.virustotal.com/api/v3/domains/%s/subdomains?limit=40", url.PathEscape(domain))
 			if cursor != "" {
-				url = fmt.Sprintf("%s&cursor=%s", url, cursor)
+				requestURL = fmt.Sprintf("%s&cursor=%s", requestURL, url.QueryEscape(cursor))
 			}
 			resp, err := keys.Do(session, func(key string) (*http.Response, error) {
 				stats.Requests++
-				return session.Get(ctx, url, "", map[string]string{"x-apikey": key})
+				return session.Get(ctx, requestURL, "", map[string]string{"x-apikey": key})
 			})
 			if err != nil {
 				// The free tier grants 500 requests/day; once it is exhausted every
@@ -84,7 +85,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 					// Wrap the status error so callers such as -check-keys can
 					// still classify the 429 as rate-limited.
 					err = fmt.Errorf("virustotal quota exhausted (HTTP 429); some subdomains for %s may be missing: %w", domain,
-						&subscraping.StatusCodeError{StatusCode: http.StatusTooManyRequests, URL: url})
+						&subscraping.StatusCodeError{StatusCode: http.StatusTooManyRequests, URL: requestURL})
 				}
 				results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
 				stats.Errors++

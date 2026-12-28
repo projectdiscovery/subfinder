@@ -191,3 +191,39 @@ func TestVirustotalSource_RateLimitedReturnsActionableError(t *testing.T) {
 	assert.Equal(t, 1, source.Statistics().Requests, "must not retry past the first 429")
 	assert.Equal(t, 1, source.Statistics().Errors)
 }
+
+// VirusTotal v3 pagination cursors are base64 tokens that can contain '+', '/'
+// and '='. Leaving them unescaped turns '+' into a space on the server and
+// breaks pagination past the first page.
+func TestVirustotalSource_EscapesCursorInQuery(t *testing.T) {
+	const cursorToken = "ab+cd/ef=1&limit=1"
+
+	var hits int32
+	var gotCursor string
+	var gotLimit string
+	var gotRawQuery string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&hits, 1)
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			_, _ = fmt.Fprintf(w, `{"data":[{"id":"a.example.com"}],"meta":{"cursor":%q}}`, cursorToken)
+			return
+		}
+		gotCursor = r.URL.Query().Get("cursor")
+		gotLimit = r.URL.Query().Get("limit")
+		gotRawQuery = r.URL.RawQuery
+		_, _ = fmt.Fprint(w, `{"data":[{"id":"b.example.com"}],"meta":{"cursor":""}}`)
+	}))
+	defer server.Close()
+
+	source := &Source{}
+	source.AddApiKeys([]string{"test-key"})
+
+	subs, errs := runSource(t, source, newTestSession(t, server, 0), "example.com")
+
+	assert.Empty(t, errs)
+	assert.ElementsMatch(t, []string{"a.example.com", "b.example.com"}, subs)
+	assert.Equal(t, cursorToken, gotCursor)
+	assert.Equal(t, "40", gotLimit)
+	assert.Equal(t, "limit=40&cursor="+url.QueryEscape(cursorToken), gotRawQuery)
+}
