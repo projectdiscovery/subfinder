@@ -108,12 +108,14 @@ func checkSourceRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) == 0 || req.URL == nil || via[0].URL == nil {
 		return nil
 	}
-	if isDomainOrSubdomain(req.URL.Hostname(), via[0].URL.Hostname()) {
+	downgraded := (strings.EqualFold(via[0].URL.Scheme, "https") || strings.EqualFold(via[len(via)-1].URL.Scheme, "https")) && !strings.EqualFold(req.URL.Scheme, "https")
+	if !downgraded && isDomainOrSubdomain(req.URL.Hostname(), via[0].URL.Hostname()) {
 		return nil
 	}
 	if carriesSourceKey(via[0]) {
 		// Stop here and hand back the redirect response: the key must not
-		// reach another host, and Referer would give away a query key.
+		// reach another host or downgrade off HTTPS, and Referer would give
+		// away a query key.
 		return http.ErrUseLastResponse
 	}
 	return nil

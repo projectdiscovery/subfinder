@@ -2,6 +2,7 @@ package subscraping
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -148,4 +149,57 @@ func TestIsDomainOrSubdomain(t *testing.T) {
 	// the host is converted before it is lowercased: U+0130 is not "i"
 	require.False(t, isDomainOrSubdomain("İ.example.com", "i.example.com"))
 	require.True(t, isDomainOrSubdomain("İ.example.com", "xn--i-9bb.example.com"))
+}
+
+func TestCheckSourceRedirectRejectsHTTPSDowngrade(t *testing.T) {
+	newReq := func(raw string, headers map[string]string) *http.Request {
+		r, err := http.NewRequest(http.MethodGet, raw, nil)
+		require.NoError(t, err)
+		names := make([]string, 0, len(headers))
+		for k, v := range headers {
+			r.Header.Set(k, v)
+			names = append(names, k)
+		}
+		if len(names) > 0 {
+			r = r.WithContext(context.WithValue(r.Context(), sourceHeadersKey{}, names))
+		}
+		return r
+	}
+
+	t.Run("header key blocked on same-host downgrade", func(t *testing.T) {
+		first := newReq("https://api.example.com/v1", map[string]string{"X-API-Key": "s3cr3t"})
+		next := newReq("http://api.example.com/v1", nil)
+		require.True(t, errors.Is(checkSourceRedirect(next, []*http.Request{first}), http.ErrUseLastResponse))
+	})
+
+	t.Run("query key blocked on subdomain downgrade", func(t *testing.T) {
+		first := newReq("https://api.example.com/v1?key=s3cr3t", nil)
+		next := newReq("http://sub.api.example.com/v1", nil)
+		require.True(t, errors.Is(checkSourceRedirect(next, []*http.Request{first}), http.ErrUseLastResponse))
+	})
+
+	t.Run("downgrade blocked after upgrade hop", func(t *testing.T) {
+		first := newReq("http://api.example.com/v1", map[string]string{"X-API-Key": "s3cr3t"})
+		mid := newReq("https://api.example.com/v1", map[string]string{"X-API-Key": "s3cr3t"})
+		next := newReq("http://api.example.com/v2", nil)
+		require.True(t, errors.Is(checkSourceRedirect(next, []*http.Request{first, mid}), http.ErrUseLastResponse))
+	})
+
+	t.Run("same-host https redirect allowed with key", func(t *testing.T) {
+		first := newReq("https://api.example.com/v1", map[string]string{"X-API-Key": "s3cr3t"})
+		next := newReq("https://sub.api.example.com/v2", nil)
+		require.NoError(t, checkSourceRedirect(next, []*http.Request{first}))
+	})
+
+	t.Run("http to https upgrade allowed with key", func(t *testing.T) {
+		first := newReq("http://api.example.com/v1", map[string]string{"X-API-Key": "s3cr3t"})
+		next := newReq("https://api.example.com/v2", nil)
+		require.NoError(t, checkSourceRedirect(next, []*http.Request{first}))
+	})
+
+	t.Run("anonymous downgrade still allowed", func(t *testing.T) {
+		first := newReq("https://api.example.com/v1", nil)
+		next := newReq("http://api.example.com/v2", nil)
+		require.NoError(t, checkSourceRedirect(next, []*http.Request{first}))
+	})
 }
