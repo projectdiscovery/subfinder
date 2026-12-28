@@ -71,9 +71,9 @@ func preprocessDomain(s string) string {
 		// Any other scheme ("ftp://example.com", "wss://example.com") is a URL too,
 		// and leaving it on made "ftp:" the domain the enumerator looked up.
 		s = s[idx+3:]
-	} else if strings.HasPrefix(s, "//") {
+	} else {
 		// A protocol-relative URL names the same host as its absolute form.
-		s = s[2:]
+		s = strings.TrimPrefix(s, "//")
 	}
 	if idx := strings.IndexAny(s, "/?#"); idx != -1 {
 		s = s[:idx]
@@ -254,7 +254,7 @@ func isScheme(s string) bool {
 		if i == 0 && !isLetter {
 			return false
 		}
-		if !isLetter && !(c >= '0' && c <= '9') && c != '+' && c != '-' && c != '.' {
+		if !isLetter && (c < '0' || c > '9') && c != '+' && c != '-' && c != '.' {
 			return false
 		}
 	}
