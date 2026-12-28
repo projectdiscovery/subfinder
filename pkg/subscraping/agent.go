@@ -108,8 +108,7 @@ func checkSourceRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) == 0 || req.URL == nil || via[0].URL == nil {
 		return nil
 	}
-	downgraded := (strings.EqualFold(via[0].URL.Scheme, "https") || strings.EqualFold(via[len(via)-1].URL.Scheme, "https")) && !strings.EqualFold(req.URL.Scheme, "https")
-	if !downgraded && isDomainOrSubdomain(req.URL.Hostname(), via[0].URL.Hostname()) {
+	if !isDowngraded(req, via) && isDomainOrSubdomain(req.URL.Hostname(), via[0].URL.Hostname()) {
 		return nil
 	}
 	if carriesSourceKey(via[0]) {
@@ -123,10 +122,27 @@ func checkSourceRedirect(req *http.Request, via []*http.Request) error {
 
 // carriesSourceKey reports whether the request holds a source key, in a header
 // the source set or in a credential query parameter of its URL.
+func isDowngraded(req *http.Request, via []*http.Request) bool {
+	if strings.EqualFold(req.URL.Scheme, "https") {
+		return false
+	}
+	for _, hop := range via {
+		if hop.URL != nil && strings.EqualFold(hop.URL.Scheme, "https") {
+			return true
+		}
+	}
+	return false
+}
+
 func carriesSourceKey(req *http.Request) bool {
 	names, _ := req.Context().Value(sourceHeadersKey{}).([]string)
 	for _, name := range names {
 		if _, ok := redirectSafeHeaders[http.CanonicalHeaderKey(name)]; !ok {
+			return true
+		}
+	}
+	for _, h := range []string{"Authorization", "Proxy-Authorization", "Cookie", "Cookie2"} {
+		if req.Header.Get(h) != "" {
 			return true
 		}
 	}

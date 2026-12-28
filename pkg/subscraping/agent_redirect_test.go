@@ -197,6 +197,22 @@ func TestCheckSourceRedirectRejectsHTTPSDowngrade(t *testing.T) {
 		require.NoError(t, checkSourceRedirect(next, []*http.Request{first}))
 	})
 
+	t.Run("basic auth header blocked on same-host downgrade", func(t *testing.T) {
+		first, err := http.NewRequest(http.MethodGet, "https://api.example.com/v1", nil)
+		require.NoError(t, err)
+		first.SetBasicAuth("user", "s3cr3t")
+		next := newReq("http://api.example.com/v2", nil)
+		require.True(t, errors.Is(checkSourceRedirect(next, []*http.Request{first}), http.ErrUseLastResponse))
+	})
+
+	t.Run("downgrade blocked on four-hop chain", func(t *testing.T) {
+		first := newReq("http://api.example.com/v1", map[string]string{"X-API-Key": "s3cr3t"})
+		hop2 := newReq("https://api.example.com/v2", map[string]string{"X-API-Key": "s3cr3t"})
+		hop3 := newReq("http://api.example.com/v3", nil)
+		next := newReq("http://api.example.com/v4", nil)
+		require.True(t, errors.Is(checkSourceRedirect(next, []*http.Request{first, hop2, hop3}), http.ErrUseLastResponse))
+	})
+
 	t.Run("anonymous downgrade still allowed", func(t *testing.T) {
 		first := newReq("https://api.example.com/v1", nil)
 		next := newReq("http://api.example.com/v2", nil)
