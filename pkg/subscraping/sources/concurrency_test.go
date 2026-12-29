@@ -19,7 +19,6 @@ import (
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/alienvault"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/anubis"
-	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/bevigil"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/bufferover"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/builtwith"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping/sources/c99"
@@ -444,7 +443,6 @@ func concurrencySources() []subscraping.Source {
 	return []subscraping.Source{
 		&alienvault.Source{},
 		&anubis.Source{},
-		&bevigil.Source{},
 		&bufferover.Source{},
 		&builtwith.Source{},
 		&c99.Source{},
