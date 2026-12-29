@@ -182,13 +182,7 @@ func (s *Source) enumerate(ctx context.Context, searchURL string, tokens *Tokens
 			return
 		}
 		if link.Rel == "next" {
-			nextURL, err := url.QueryUnescape(link.URL)
-			if err != nil {
-				results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
-				run.errors.Add(1)
-				return
-			}
-			s.enumerate(ctx, nextURL, tokens, session, results, run, 0)
+			s.enumerate(ctx, link.URL, tokens, session, results, run, 0)
 		}
 	}
 }
