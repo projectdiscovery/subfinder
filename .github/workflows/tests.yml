@@ -43,7 +43,6 @@ jobs:
 
       - name: Run tests
         env:
-          BEVIGIL_API_KEY: ${{secrets.BEVIGIL_API_KEY}}
           BINARYEDGE_API_KEY: ${{secrets.BINARYEDGE_API_KEY}}
           BUFFEROVER_API_KEY: ${{secrets.BUFFEROVER_API_KEY}}
           C99_API_KEY: ${{secrets.C99_API_KEY}}

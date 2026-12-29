@@ -14,7 +14,6 @@ var (
 	expectedAllSources = []string{
 		"alienvault",
 		"anubis",
-		"bevigil",
 		"bufferover",
 		"c99",
 		"censys",
@@ -72,7 +71,6 @@ var (
 	expectedDefaultSources = []string{
 		"alienvault",
 		"anubis",
-		"bevigil",
 		"bufferover",
 		"c99",
 		"certspotter",
