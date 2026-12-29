@@ -198,18 +198,23 @@ func (r *ResolutionPool) resolveTask(task HostEntry) {
 		return
 	}
 
-	var skip bool
+	// The wildcard is answering only when every address the host has is one the
+	// wildcard answered with. A single shared address is not enough: a real host
+	// behind the same edge as the wildcard keeps an address of its own, and
+	// dropping it loses a subdomain the source reported.
+	onlyWildcard := len(hosts) > 0
+	ip := hosts[0]
 	for _, host := range hosts {
-		// Ignore the host if it exists in wildcard ips map
-		if _, ok := r.wildcardIPs[host]; ok {
-			skip = true
+		if _, ok := r.wildcardIPs[host]; !ok {
+			onlyWildcard = false
+			ip = host
 
 			break
 		}
 	}
 
-	if !skip {
-		r.sendResult(Result{Type: Subdomain, Host: task.Host, IP: hosts[0], Source: task.Source, WildcardCertificate: task.WildcardCertificate})
+	if !onlyWildcard {
+		r.sendResult(Result{Type: Subdomain, Host: task.Host, IP: ip, Source: task.Source, WildcardCertificate: task.WildcardCertificate})
 	}
 }
 
