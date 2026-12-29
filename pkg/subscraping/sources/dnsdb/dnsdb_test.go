@@ -152,3 +152,59 @@ func TestTruncatedByConditionIsClosed(t *testing.T) {
 	assert.Contains(t, errs[0].Error(), "terminated with condition: truncated")
 	assert.Equal(t, tracker.opened.Load(), tracker.closed.Load(), "the terminal page must be closed too")
 }
+
+// TestLimitedWithoutProgressStopsPaging prevents an infinite quota-draining loop
+// when DNSDB replies with cond "limited" without advancing resultCount.
+func TestLimitedWithoutProgressStopsPaging(t *testing.T) {
+	var lookupHits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/dnsdb/v2/rate_limit" {
+			_, _ = w.Write([]byte(`{"rate":{"offset_max":"10000"}}`))
+			return
+		}
+		if lookupHits.Add(1) > 3 {
+			// Guard against hanging the test when the loop fails to terminate.
+			_, _ = w.Write([]byte("{\"cond\":\"succeeded\"}\n"))
+			return
+		}
+		_, _ = w.Write([]byte("{\"cond\":\"limited\"}\n"))
+	}))
+	t.Cleanup(server.Close)
+
+	target, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	tracker := &bodyTracker{target: target}
+
+	source := &Source{}
+	source.AddApiKeys([]string{"test-key"})
+	_, errs := runSource(t, source, newTestSession(t, tracker, 0), "example.com")
+
+	assert.Empty(t, errs)
+	assert.Equal(t, int32(1), lookupHits.Load(), "must stop paging when a limited page makes no progress")
+	assert.Equal(t, tracker.opened.Load(), tracker.closed.Load(), "every response body must be closed")
+}
+
+// TestFinalNDJSONLineWithoutTrailingNewline verifies the last line is still
+// decoded when the response body ends without a trailing '\n'.
+func TestFinalNDJSONLineWithoutTrailingNewline(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/dnsdb/v2/rate_limit" {
+			_, _ = w.Write([]byte(`{"rate":{"offset_max":"10000"}}`))
+			return
+		}
+		_, _ = w.Write([]byte("{\"cond\":\"\",\"obj\":{\"rrname\":\"c.example.com.\"}}\n{\"cond\":\"succeeded\"}"))
+	}))
+	t.Cleanup(server.Close)
+
+	target, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	tracker := &bodyTracker{target: target}
+
+	source := &Source{}
+	source.AddApiKeys([]string{"test-key"})
+	subs, errs := runSource(t, source, newTestSession(t, tracker, 0), "example.com")
+
+	assert.Empty(t, errs)
+	assert.Equal(t, []string{"c.example.com"}, subs)
+	assert.Equal(t, tracker.opened.Load(), tracker.closed.Load())
+}

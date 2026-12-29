@@ -3,6 +3,7 @@ package dnsdb
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -122,6 +123,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			}
 
 			var respCond string
+			pageStartCount := resultCount
 			reader := bufio.NewReader(resp.Body)
 			for {
 				select {
@@ -131,19 +133,23 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 				default:
 				}
 				n, err := reader.ReadBytes('\n')
-				if err == io.EOF {
-					break
-				} else if err != nil {
+				if err != nil && err != io.EOF {
 					results <- subscraping.Result{Source: sourceName, Type: subscraping.Error, Error: err}
 					stats.Errors++
 					session.DiscardHTTPResponse(resp)
 					return
 				}
+				if len(bytes.TrimSpace(n)) == 0 {
+					if err == io.EOF {
+						break
+					}
+					continue
+				}
 
 				var response safResponse
-				err = jsoniter.Unmarshal(n, &response)
-				if err != nil {
-					results <- subscraping.Result{Source: sourceName, Type: subscraping.Error, Error: err}
+				unmarshalErr := jsoniter.Unmarshal(n, &response)
+				if unmarshalErr != nil {
+					results <- subscraping.Result{Source: sourceName, Type: subscraping.Error, Error: unmarshalErr}
 					stats.Errors++
 					session.DiscardHTTPResponse(resp)
 					return
@@ -165,6 +171,9 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 						}
 					}
 				} else if respCond != "begin" {
+					break
+				}
+				if err == io.EOF {
 					break
 				}
 			}
@@ -191,7 +200,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 					}
 					offsetKey = keys.Key()
 				}
-				if offsetMax != 0 && resultCount <= offsetMax {
+				if offsetMax != 0 && resultCount > pageStartCount && resultCount <= offsetMax {
 					// Reset done to false to get more results with an offset query parameter set to resultCount
 					queryParams.Set("offset", strconv.FormatUint(resultCount, 10))
 					continue
