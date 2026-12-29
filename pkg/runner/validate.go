@@ -104,8 +104,8 @@ func compileRegexes(option string, globs, regexes []string) ([]*regexp.Regexp, e
 }
 
 func stripRegexString(val string) string {
-	val = strings.ReplaceAll(val, ".", "\\.")
-	val = strings.ReplaceAll(val, "*", ".*")
+	val = regexp.QuoteMeta(val)
+	val = strings.ReplaceAll(val, `\*`, ".*")
 	return fmt.Sprint("^", val, "$")
 }
 

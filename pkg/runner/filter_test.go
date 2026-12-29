@@ -53,6 +53,10 @@ func TestRegexResultFilters(t *testing.T) {
 		{"multiple exclusions", Options{FilterRegex: []string{`^dev\.`, `^test\.`}}, "test.example.com", false},
 		{"wildcard still anchored", Options{Match: []string{"api.example.com"}}, "myapi.example.com", false},
 		{"wildcard still literal dots", Options{Match: []string{"api.example.com"}}, "apiXexample.com", false},
+		{"wildcard escapes regex metachars plus", Options{Match: []string{"api+v1.example.com"}}, "api+v1.example.com", true},
+		{"wildcard plus does not repeat", Options{Match: []string{"api+v1.example.com"}}, "apiiiv1.example.com", false},
+		{"wildcard escapes brackets", Options{Match: []string{"api[1].example.com"}}, "api[1].example.com", true},
+		{"wildcard brackets not char class", Options{Match: []string{"api[1].example.com"}}, "api1.example.com", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := &Runner{options: &tt.options}
