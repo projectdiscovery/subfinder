@@ -74,14 +74,14 @@ func TestAHostWithAnAddressOfItsOwnSurvivesTheWildcardFilter(t *testing.T) {
 		close(pool.Tasks)
 	}()
 
-	found := map[string]bool{}
+	found := map[string]string{}
 	for result := range pool.Results {
 		if result.Type == Subdomain {
-			found[result.Host] = true
+			found[result.Host] = result.IP
 		}
 	}
-	require.True(t, found["api.example.test"], "a host with no wildcard address is kept")
-	require.True(t, found["www.example.test"], "a host with an address of its own is kept even when it shares the wildcard's")
+	require.Equal(t, "192.0.2.8", found["api.example.test"], "a host with no wildcard address is kept")
+	require.Equal(t, "192.0.2.7", found["www.example.test"], "a host with an address of its own is kept, and it reports that address rather than the shared edge")
 }
 
 // A host that answers with nothing but the wildcard's address is the wildcard
@@ -106,12 +106,12 @@ func TestAHostOfOnlyWildcardAddressesIsDropped(t *testing.T) {
 		close(pool.Tasks)
 	}()
 
-	found := map[string]bool{}
+	found := map[string]string{}
 	for result := range pool.Results {
 		if result.Type == Subdomain {
-			found[result.Host] = true
+			found[result.Host] = result.IP
 		}
 	}
-	require.False(t, found["noise.example.test"], "the wildcard's own answer is dropped")
-	require.True(t, found["api.example.test"])
+	require.NotContains(t, found, "noise.example.test", "the wildcard's own answer is dropped")
+	require.Equal(t, "192.0.2.8", found["api.example.test"])
 }

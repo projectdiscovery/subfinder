@@ -201,7 +201,9 @@ func (r *ResolutionPool) resolveTask(task HostEntry) {
 	// The wildcard is answering only when every address the host has is one the
 	// wildcard answered with. A single shared address is not enough: a real host
 	// behind the same edge as the wildcard keeps an address of its own, and
-	// dropping it loses a subdomain the source reported.
+	// dropping it loses a subdomain the source reported. The set holds the
+	// addresses of both families, because the probes are looked up the same way
+	// as the hosts are.
 	onlyWildcard := len(hosts) > 0
 	ip := hosts[0]
 	for _, host := range hosts {
