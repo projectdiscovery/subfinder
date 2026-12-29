@@ -216,9 +216,7 @@ func (s *Source) processItems(ctx context.Context, items []item, name string, se
 			run.requests.Add(1)
 			resp, err := session.SimpleGet(ctx, rawURL(responseItem.HTMLURL))
 			if err != nil {
-				if resp != nil && resp.StatusCode != http.StatusNotFound {
-					session.DiscardHTTPResponse(resp)
-				}
+				session.DiscardHTTPResponse(resp)
 				errChan <- err
 				return
 			}

@@ -248,3 +248,53 @@ func TestGithubPreservesLinkHeaderEncoding(t *testing.T) {
 	require.Equal(t, int32(2), searchHits.Load())
 	require.Equal(t, wantRawQuery, page2Query)
 }
+
+type trackedReadCloser struct {
+	io.Reader
+	closed atomic.Bool
+}
+
+func (t *trackedReadCloser) Close() error {
+	t.closed.Store(true)
+	return nil
+}
+
+// A 404 from raw.githubusercontent.com (e.g. a deleted or renamed indexed file)
+// must still discard and close the HTTP response body.
+func TestGithubCloses404RawResponseBody(t *testing.T) {
+	rawBody := &trackedReadCloser{Reader: strings.NewReader("Not Found")}
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "raw.githubusercontent.com" {
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Body:       rawBody,
+				Header:     http.Header{},
+				Request:    req,
+			}, nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"total_count":1,"items":[{"name":"a","html_url":"https://github.com/o/r/blob/main/a.txt","text_matches":[]}]}`)),
+			Header:     http.Header{},
+			Request:    req,
+		}, nil
+	})
+	extractor, err := subscraping.NewSubdomainExtractor("example.com")
+	require.NoError(t, err)
+	session := &subscraping.Session{Client: &http.Client{Transport: transport}, RequestLimiter: immediateLimiter{}, Extractor: extractor}
+
+	source := &Source{}
+	source.AddApiKeys([]string{"token"})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ctx = context.WithValue(ctx, subscraping.CtxSourceArg, source.Name())
+
+	var errs []error
+	for res := range source.Run(ctx, "example.com", session) {
+		if res.Type == subscraping.Error {
+			errs = append(errs, res.Error)
+		}
+	}
+	require.Len(t, errs, 1)
+	require.True(t, rawBody.closed.Load(), "404 raw response body was not closed")
+}
