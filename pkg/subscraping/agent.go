@@ -63,6 +63,7 @@ func NewSession(domain string, proxy string, multiRateLimiter *ratelimit.MultiLi
 	}
 
 	// Add proxy
+	effectiveProxy := ""
 	if proxy != "" {
 		proxyURL, _ := url.Parse(proxy)
 		if proxyURL == nil {
@@ -70,6 +71,7 @@ func NewSession(domain string, proxy string, multiRateLimiter *ratelimit.MultiLi
 			gologger.Warning().Msgf("Invalid proxy provided: %s", proxy)
 		} else {
 			Transport.Proxy = http.ProxyURL(proxyURL)
+			effectiveProxy = proxy
 		}
 	}
 
@@ -79,7 +81,7 @@ func NewSession(domain string, proxy string, multiRateLimiter *ratelimit.MultiLi
 		CheckRedirect: checkSourceRedirect,
 	}
 
-	session := &Session{Client: client, Timeout: timeout}
+	session := &Session{Client: client, Timeout: timeout, Proxy: effectiveProxy}
 
 	// Initiate rate limit instance
 	session.MultiRateLimiter = multiRateLimiter
@@ -286,6 +288,13 @@ func (s *Session) DiscardHTTPResponse(response *http.Response) {
 }
 
 // Close the session
+// HasProxy reports whether the session's HTTP client sends its requests
+// through a proxy. A source that opens a connection the HTTP client cannot
+// carry, such as the crt.sh database, asks this before doing so.
+func (s *Session) HasProxy() bool {
+	return s != nil && s.Proxy != ""
+}
+
 func (s *Session) Close() {
 	if s.MultiRateLimiter != nil {
 		s.MultiRateLimiter.Stop()
