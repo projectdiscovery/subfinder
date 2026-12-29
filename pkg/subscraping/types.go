@@ -103,6 +103,11 @@ type Session struct {
 	RequestLimiter RequestLimiter
 	// Timeout is the timeout in seconds for requests
 	Timeout int
+	// Proxy is the proxy the HTTP client was built with, empty when none was
+	// configured. Sources that open a connection of their own, such as a
+	// database or a raw socket, cannot route it through an HTTP proxy and have
+	// to leave that path alone when one is set.
+	Proxy string
 	// MaxResults is the maximum number of results a source should emit
 	// before stopping. A value of 0 means no limit (default behavior).
 	// Sources that paginate can honor this to avoid unnecessary requests

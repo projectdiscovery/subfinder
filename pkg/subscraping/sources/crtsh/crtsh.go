@@ -45,7 +45,14 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			close(results)
 		}(time.Now())
 
-		count := s.getSubdomainsFromSQL(ctx, domain, session, results, &stats)
+		count := 0
+		// The database path opens a postgres connection of its own, which an
+		// HTTP proxy cannot carry: with a proxy configured the query would leave
+		// the machine directly and in the clear, so the source stays on the HTTP
+		// path, which goes through the session's client.
+		if useDatabase(session) {
+			count = s.getSubdomainsFromSQL(ctx, domain, session, results, &stats)
+		}
 		if count > 0 {
 			return
 		}
@@ -53,6 +60,14 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 	}()
 
 	return results
+}
+
+// useDatabase reports whether the direct database path may be used. The
+// connection it opens is a postgres one, which an HTTP proxy cannot carry, so a
+// proxy-configured scan stays on the HTTP path rather than leave the machine
+// directly and in the clear.
+func useDatabase(session *subscraping.Session) bool {
+	return !session.HasProxy()
 }
 
 func (s *Source) getSubdomainsFromSQL(ctx context.Context, domain string, session *subscraping.Session, results chan subscraping.Result, stats *subscraping.Statistics) int {
