@@ -248,3 +248,37 @@ func TestGithubPreservesLinkHeaderEncoding(t *testing.T) {
 	require.Equal(t, int32(2), searchHits.Load())
 	require.Equal(t, wantRawQuery, page2Query)
 }
+
+// A code search hit whose file was deleted or renamed since GitHub indexed it
+// returns 404 for the raw file, but its text matches still hold subdomains.
+func TestGithubKeepsTextMatchesOn404(t *testing.T) {
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "raw.githubusercontent.com" {
+			return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("404: Not Found")), Header: http.Header{}, Request: req}, nil
+		}
+		body := `{"total_count":1,"items":[{"name":"a","html_url":"https://github.com/o/r/blob/main/a.txt","text_matches":[{"fragment":"see api.example.com here"}]}]}`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: req}, nil
+	})
+	extractor, err := subscraping.NewSubdomainExtractor("example.com")
+	require.NoError(t, err)
+	session := &subscraping.Session{Client: &http.Client{Transport: transport}, RequestLimiter: immediateLimiter{}, Extractor: extractor}
+
+	source := &Source{}
+	source.AddApiKeys([]string{"token"})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ctx = context.WithValue(ctx, subscraping.CtxSourceArg, source.Name())
+
+	var subdomains []string
+	var errs []error
+	for res := range source.Run(ctx, "example.com", session) {
+		switch res.Type {
+		case subscraping.Subdomain:
+			subdomains = append(subdomains, res.Value)
+		case subscraping.Error:
+			errs = append(errs, res.Error)
+		}
+	}
+	require.Empty(t, errs)
+	require.Equal(t, []string{"api.example.com"}, subdomains)
+}
