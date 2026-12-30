@@ -10,6 +10,7 @@ import (
 	"github.com/projectdiscovery/gologger/formatter"
 	"github.com/projectdiscovery/gologger/levels"
 	"github.com/projectdiscovery/subfinder/v2/pkg/passive"
+	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping"
 	mapsutil "github.com/projectdiscovery/utils/maps"
 	sliceutil "github.com/projectdiscovery/utils/slice"
 )
@@ -66,6 +67,16 @@ func (options *Options) validateOptions() error {
 		}
 	}
 	return nil
+}
+
+// validateProxy runs in NewRunner, like compileFilters, so that SDK callers get
+// the error too instead of a run without results.
+func (options *Options) validateProxy() error {
+	if options.Proxy == "" {
+		return nil
+	}
+	_, err := subscraping.ParseProxy(options.Proxy)
+	return err
 }
 
 // compileFilters runs in NewRunner rather than option validation so SDK

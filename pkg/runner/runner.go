@@ -49,6 +49,9 @@ type Runner struct {
 func NewRunner(options *Options) (*Runner, error) {
 	options.ConfigureOutput()
 	runner := &Runner{options: options}
+	if err := options.validateProxy(); err != nil {
+		return nil, err
+	}
 	if err := runner.compileFilters(); err != nil {
 		return nil, err
 	}
