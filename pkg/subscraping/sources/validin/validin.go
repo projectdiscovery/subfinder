@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"sync"
 	"time"
@@ -62,7 +63,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 		if session.MaxResults > 0 && session.MaxResults < limit {
 			limit = session.MaxResults
 		}
-		searchURL := fmt.Sprintf("https://app.validin.com/api/axon/domain/subdomains/%s?wildcard=true&limit=%d", domain, limit)
+		searchURL := fmt.Sprintf("https://app.validin.com/api/axon/domain/subdomains/%s?wildcard=true&limit=%d", url.PathEscape(domain), limit)
 
 		resp, err := keys.Do(session, func(key string) (*http.Response, error) {
 			stats.Requests++

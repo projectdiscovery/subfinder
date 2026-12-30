@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -57,7 +58,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 
 		resp, err := keys.Do(session, func(key string) (*http.Response, error) {
 			stats.Requests++
-			return session.SimpleGet(ctx, fmt.Sprintf("https://api.c99.nl/subdomainfinder?key=%s&domain=%s&json", key, domain))
+			return session.SimpleGet(ctx, fmt.Sprintf("https://api.c99.nl/subdomainfinder?key=%s&domain=%s&json", url.QueryEscape(key), url.QueryEscape(domain)))
 		})
 		if err != nil {
 			results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"sync"
 	"time"
@@ -93,7 +94,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 
 		resp, err := keys.Do(session, func(key apiKey) (*http.Response, error) {
 			stats.Requests++
-			return session.SimplePost(ctx, fmt.Sprintf("https://%s/phonebook/search?k=%s", key.host, key.key), "application/json", bytes.NewBuffer(body))
+			return session.SimplePost(ctx, fmt.Sprintf("https://%s/phonebook/search?k=%s", key.host, url.QueryEscape(key.key)), "application/json", bytes.NewBuffer(body))
 		})
 		if err != nil {
 			results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
@@ -115,7 +116,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 
 		// The search ID belongs to the key that created it, so polling stays on that key.
 		key := keys.Key()
-		resultsURL := fmt.Sprintf("https://%s/phonebook/search/result?k=%s&id=%s&limit=10000", key.host, key.key, response.ID)
+		resultsURL := fmt.Sprintf("https://%s/phonebook/search/result?k=%s&id=%s&limit=10000", key.host, url.QueryEscape(key.key), url.QueryEscape(response.ID))
 		status := 0
 		for status == 0 || status == 3 {
 			select {

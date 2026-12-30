@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"sync"
 	"time"
@@ -66,7 +67,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 
 			resp, err := keys.Do(session, func(key string) (*http.Response, error) {
 				stats.Requests++
-				return session.SimpleGet(ctx, fmt.Sprintf("https://api.shodan.io/dns/domain/%s?key=%s&page=%d", domain, key, page))
+				return session.SimpleGet(ctx, fmt.Sprintf("https://api.shodan.io/dns/domain/%s?key=%s&page=%d", url.PathEscape(domain), url.QueryEscape(key), page))
 			})
 			if err != nil {
 				results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
