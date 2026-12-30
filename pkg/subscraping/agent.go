@@ -545,8 +545,14 @@ func mergeSecrets(first, second []string) []string {
 	if len(second) == 0 {
 		return first
 	}
-	seen := make(map[string]struct{}, len(first)+len(second))
-	merged := make([]string, 0, min(len(first)+len(second), maxSecretReplacements))
+	capHint := len(first)
+	if capHint >= maxSecretReplacements {
+		capHint = maxSecretReplacements
+	} else {
+		capHint += min(len(second), maxSecretReplacements-capHint)
+	}
+	seen := make(map[string]struct{}, capHint)
+	merged := make([]string, 0, capHint)
 	for _, list := range [][]string{first, second} {
 		for _, secret := range list {
 			if len(merged) >= maxSecretReplacements {
