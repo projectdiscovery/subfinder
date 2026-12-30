@@ -67,9 +67,20 @@ func preprocessDomain(s string) string {
 		s = s[8:]
 	} else if len(s) >= 7 && strings.EqualFold(s[:7], "http://") {
 		s = s[7:]
+	} else if scheme, rest, ok := strings.Cut(s, "://"); ok && isScheme(scheme) {
+		// Any other scheme (ftp://, wss://) is dropped the same way.
+		s = rest
+	} else {
+		// A protocol-relative "//example.com" has no scheme to strip.
+		s = strings.TrimPrefix(s, "//")
 	}
 	if idx := strings.IndexAny(s, "/?#"); idx != -1 {
 		s = s[:idx]
+	}
+	// Drop the credentials of a URL ("user:pass@example.com"). The path has
+	// already been cut, so only an @ in the authority is left.
+	if idx := strings.LastIndex(s, "@"); idx != -1 {
+		s = s[idx+1:]
 	}
 	// Drop the root label of an FQDN ("example.com.") so the enumerator's
 	// suffix check matches the normalized hosts reported by sources. The
@@ -223,6 +234,24 @@ func isPort(s string) bool {
 	}
 	for _, c := range s {
 		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// isScheme reports whether s is a URL scheme as RFC 3986 defines it: a letter
+// followed by letters, digits, "+", "-" or ".".
+func isScheme(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		switch {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z':
+		case i > 0 && ('0' <= c && c <= '9' || c == '+' || c == '-' || c == '.'):
+		default:
 			return false
 		}
 	}
