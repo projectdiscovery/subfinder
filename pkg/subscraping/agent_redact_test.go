@@ -565,6 +565,22 @@ func TestHTTPRequestWrapper_RedactsHeaderSecretsInFailedResponseBody(t *testing.
 			wantBody: `{"error":"expired redacted"}`,
 		},
 		{
+			name:     "basic authorization short password under four chars",
+			header:   "Authorization",
+			value:    "Basic YWNjdC11c2VyOmFiYw==",
+			body:     `{"error":"invalid password abc"}`,
+			leaks:    []string{"abc", "acct-user:abc", "YWNjdC11c2VyOmFiYw=="},
+			wantBody: `{"error":"invalid password redacted"}`,
+		},
+		{
+			name:     "basic authorization json-escaped password",
+			header:   "Authorization",
+			value:    "Basic YWNjdC11c2VyOnA0c3Mid29yZA==",
+			body:     `{"error":"invalid password p4ss\"word"}`,
+			leaks:    []string{`p4ss"word`, `p4ss"word`, "YWNjdC11c2VyOnA0c3Mid29yZA=="},
+			wantBody: `{"error":"invalid password redacted"}`,
+		},
+		{
 			name:     "non-secret organization header stays visible",
 			header:   "X-Organization-ID",
 			value:    "org-12345",

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -499,9 +500,15 @@ func secretHeaderValues(headers http.Header) []string {
 								decStr := string(decoded)
 								if _, pass, hasColon := strings.Cut(decStr, ":"); hasColon {
 									add(decStr)
-									if len(pass) >= 4 {
+									if escaped := jsonEscapedSecret(decStr); escaped != "" {
+										add(escaped)
+									}
+									if pass != "" {
 										add(pass)
 										add(url.QueryEscape(pass))
+										if escaped := jsonEscapedSecret(pass); escaped != "" {
+											add(escaped)
+										}
 									}
 								}
 							}
@@ -515,6 +522,17 @@ func secretHeaderValues(headers http.Header) []string {
 	}
 	sort.SliceStable(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
 	return secrets
+}
+
+// jsonEscapedSecret returns s encoded as a JSON string body (without outer
+// quotes) so passwords containing quotes, backslashes, or control characters
+// are masked when echoed inside JSON error bodies.
+func jsonEscapedSecret(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil || len(b) < 2 {
+		return ""
+	}
+	return string(b[1 : len(b)-1])
 }
 
 // mergeSecrets combines two secret lists while preserving first before second
