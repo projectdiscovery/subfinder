@@ -309,6 +309,16 @@ func TestGithubExtractsSubdomainsFromLinesWithPercent(t *testing.T) {
 			input: `https%3A%2F%2Fapp.example.com`,
 			want:  []string{"app.example.com"},
 		},
+		{
+			name:  "mixed literal percent and encoded url",
+			input: `100% https%3A%2F%2Fapp.example.com`,
+			want:  []string{"app.example.com"},
+		},
+		{
+			name:  "trailing percent preserved",
+			input: `api.example.com 50%`,
+			want:  []string{"api.example.com"},
+		},
 	}
 
 	for _, tc := range cases {
