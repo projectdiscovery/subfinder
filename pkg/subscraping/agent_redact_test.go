@@ -2,6 +2,8 @@ package subscraping
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -643,4 +645,59 @@ func TestHTTPRequestWrapper_RedactsHeaderSecretOnTransportError(t *testing.T) {
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), testAPIKey)
 	assert.Contains(t, err.Error(), "Authorization: redacted")
+}
+
+func TestRedactHTTPError_MasksHeaderSecretInURLPath(t *testing.T) {
+	headers := http.Header{}
+	headers.Set("X-API-Key", testAPIKey)
+	orig := &url.Error{
+		Op:  "Get",
+		URL: "https://example.test/" + testAPIKey,
+		Err: errors.New("rejected header " + testAPIKey),
+	}
+	redacted := redactHTTPError(orig, nil, headers)
+	require.Error(t, redacted)
+	assert.NotContains(t, redacted.Error(), testAPIKey)
+	assert.Contains(t, redacted.Error(), "https://example.test/redacted")
+}
+
+func TestSecretHeaderValues_QuotedCookieAndJSONEscapes(t *testing.T) {
+	// Quoted cookie echoed without quotes.
+	hCookie := http.Header{}
+	hCookie.Set("Cookie", `session="`+testAPIKey+`"`)
+	secrets := secretHeaderValues(hCookie)
+	assert.Equal(t, `{"error":"expired redacted"}`, redactSecretsIn(`{"error":"expired `+testAPIKey+`"}`, secrets))
+
+	// Short non-secret cookies remain untouched so common flags do not corrupt error text.
+	hShortCookie := http.Header{}
+	hShortCookie.Set("Cookie", "lang=en; v=1; s=abc")
+	assert.Empty(t, secretHeaderValues(hShortCookie))
+
+	// Header credentials with quotes, backslashes, and HTML characters under both
+	// json.Marshal escaping and SetEscapeHTML(false).
+	rawCred := `p"a\b&c<d`
+	marshalEscaped, err := json.Marshal(rawCred)
+	require.NoError(t, err)
+	marshalBody := string(marshalEscaped[1 : len(marshalEscaped)-1])
+	noHTMLBody := `p\"a\\b&c<d`
+
+	cases := []struct {
+		name  string
+		key   string
+		value string
+	}{
+		{"x-api-key", "X-API-Key", rawCred},
+		{"bearer", "Authorization", "Bearer " + rawCred},
+		{"token", "Authorization", "Token " + rawCred},
+		{"basic", "Authorization", "Basic " + base64.StdEncoding.EncodeToString([]byte("user:"+rawCred))},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := http.Header{}
+			h.Set(tc.key, tc.value)
+			s := secretHeaderValues(h)
+			assert.NotContains(t, redactSecretsIn(marshalBody, s), marshalBody)
+			assert.NotContains(t, redactSecretsIn(noHTMLBody, s), noHTMLBody)
+		})
+	}
 }

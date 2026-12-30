@@ -356,6 +356,7 @@ func redactHTTPError(err error, redactURL []func(string) string, headers http.He
 		redacted := *urlErr
 		redacted.URL = redactURLString(urlErr.URL, redactURL)
 		secrets := mergeSecrets(secretHeaderValues(headers), secretQueryValues(urlErr.URL, redacted.URL))
+		redacted.URL = redactSecretsIn(redacted.URL, secrets)
 		redacted.Err = redactErrorText(urlErr.Err, secrets, redactURL)
 		return &redacted
 	}
@@ -462,6 +463,14 @@ func secretHeaderValues(headers http.Header) []string {
 		seen[secret] = struct{}{}
 		secrets = append(secrets, secret)
 	}
+	addJSONEscaped := func(secret string) {
+		if escaped := jsonEscapedSecret(secret); escaped != "" {
+			add(escaped)
+		}
+		if escaped := jsonEscapedNoHTMLSecret(secret); escaped != "" {
+			add(escaped)
+		}
+	}
 
 	for _, name := range names {
 		lower := strings.ToLower(name)
@@ -480,11 +489,21 @@ func secretHeaderValues(headers http.Header) []string {
 					if len(cval) >= 4 {
 						add(cval)
 						add(url.QueryEscape(cval))
+						addJSONEscaped(cval)
+					}
+					if len(cval) >= 2 && cval[0] == '"' && cval[len(cval)-1] == '"' {
+						unquoted := cval[1 : len(cval)-1]
+						if len(unquoted) >= 4 {
+							add(unquoted)
+							add(url.QueryEscape(unquoted))
+							addJSONEscaped(unquoted)
+						}
 					}
 				}
 				continue
 			}
 			add(val)
+			addJSONEscaped(val)
 			if lower == "authorization" || lower == "proxy-authorization" {
 				if idx := strings.IndexAny(val, " \t"); idx > 0 {
 					scheme := val[:idx]
@@ -493,6 +512,7 @@ func secretHeaderValues(headers http.Header) []string {
 						if strings.EqualFold(scheme, "bearer") || strings.EqualFold(scheme, "token") {
 							add(rest)
 							add(url.QueryEscape(rest))
+							addJSONEscaped(rest)
 						} else if strings.EqualFold(scheme, "basic") {
 							add(rest)
 							add(url.QueryEscape(rest))
@@ -500,15 +520,11 @@ func secretHeaderValues(headers http.Header) []string {
 								decStr := string(decoded)
 								if _, pass, hasColon := strings.Cut(decStr, ":"); hasColon {
 									add(decStr)
-									if escaped := jsonEscapedSecret(decStr); escaped != "" {
-										add(escaped)
-									}
+									addJSONEscaped(decStr)
 									if pass != "" {
 										add(pass)
 										add(url.QueryEscape(pass))
-										if escaped := jsonEscapedSecret(pass); escaped != "" {
-											add(escaped)
-										}
+										addJSONEscaped(pass)
 									}
 								}
 							}
@@ -518,6 +534,7 @@ func secretHeaderValues(headers http.Header) []string {
 				continue
 			}
 			add(url.QueryEscape(val))
+			addJSONEscaped(val)
 		}
 	}
 	sort.SliceStable(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
@@ -530,6 +547,22 @@ func secretHeaderValues(headers http.Header) []string {
 func jsonEscapedSecret(s string) string {
 	b, err := json.Marshal(s)
 	if err != nil || len(b) < 2 {
+		return ""
+	}
+	return string(b[1 : len(b)-1])
+}
+
+// jsonEscapedNoHTMLSecret returns s encoded as a JSON string body with HTML
+// escaping disabled, matching servers that echo &, <, or > literally inside JSON.
+func jsonEscapedNoHTMLSecret(s string) string {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(s); err != nil {
+		return ""
+	}
+	b := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+	if len(b) < 2 {
 		return ""
 	}
 	return string(b[1 : len(b)-1])
