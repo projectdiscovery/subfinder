@@ -723,3 +723,27 @@ func TestSecretHeaderValues_RawAuthEscapedAndCookiesDoNotEvictQuery(t *testing.T
 	merged := mergeSecrets(secretHeaderValues(hCookies), secretQueryValues(origURL, redactedURL))
 	assert.Equal(t, "query=redacted", redactSecretsIn("query="+testAPIKey, merged))
 }
+
+func TestRedactSecretsIn_HeaderKeptAlongsideMaxQuerySecrets(t *testing.T) {
+	headerSecret := "hdr-short"
+	headers := http.Header{}
+	headers.Set("X-API-Key", headerSecret)
+	var b strings.Builder
+	b.WriteString("https://example.test/api?")
+	for i := range maxSecretReplacements {
+		if i > 0 {
+			b.WriteByte('&')
+		}
+		fmt.Fprintf(&b, "apikey%d=long-query-secret-value-%02d", i, i)
+	}
+	origURL := b.String()
+	redactedURL := redactURLString(origURL, nil)
+	merged := mergeSecrets(secretHeaderValues(headers), secretQueryValues(origURL, redactedURL))
+	var body strings.Builder
+	body.WriteString(headerSecret)
+	for _, s := range merged {
+		body.WriteByte(' ')
+		body.WriteString(s)
+	}
+	assert.NotContains(t, redactSecretsIn(body.String(), merged), headerSecret)
+}

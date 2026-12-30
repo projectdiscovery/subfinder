@@ -614,9 +614,12 @@ func redactSecretsIn(text string, secrets []string) string {
 	if len(secrets) == 0 {
 		return text
 	}
-	pairs := make([]string, 0, 2*maxSecretReplacements)
+	// Match the 2*maxSecretReplacements bound used by mergeSecrets so both
+	// bounded header and query sets can be masked together.
+	maxPairs := 4 * maxSecretReplacements
+	pairs := make([]string, 0, maxPairs)
 	for _, secret := range secrets {
-		if len(pairs) >= 2*maxSecretReplacements {
+		if len(pairs) >= maxPairs {
 			break
 		}
 		if strings.Contains(text, secret) {
