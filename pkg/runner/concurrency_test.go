@@ -138,6 +138,28 @@ func TestEnumerateMultipleDomainsConcurrency(t *testing.T) {
 	}
 }
 
+func TestRunEnumerationNilOutput(t *testing.T) {
+	r := delayedRunner(t, 1, &delayedSource{})
+	r.options.Domain = []string{"one.example"}
+	r.options.OutputFile = filepath.Join(t.TempDir(), "all.txt")
+	var calls []string
+	r.options.ResultCallback = func(entry *resolve.HostEntry) { calls = append(calls, entry.Host) }
+
+	if err := r.RunEnumeration(); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 1 || calls[0] != "www.one.example" {
+		t.Fatalf("callbacks=%v, want [www.one.example]", calls)
+	}
+	data, err := os.ReadFile(r.options.OutputFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(data), "www.one.example\n"; got != want {
+		t.Fatalf("output=%q, want %q", got, want)
+	}
+}
+
 func TestEnumerateMultipleDomainsCallbacksAndFiles(t *testing.T) {
 	for _, jsonOutput := range []bool{false, true} {
 		t.Run(fmt.Sprintf("json=%v", jsonOutput), func(t *testing.T) {

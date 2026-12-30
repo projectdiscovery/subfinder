@@ -154,14 +154,16 @@ func TestCheckKeysWritesOutputFile(t *testing.T) {
 	passive.NameSourceMap[name] = source
 	t.Cleanup(func() { delete(passive.NameSourceMap, name) })
 
-	file := filepath.Join(t.TempDir(), "keys.json")
-	r := &Runner{
-		options: &Options{Timeout: 5, JSON: true, CheckKeys: true, Sources: []string{name},
-			OutputFile: file, Output: io.Discard},
-		providerKeys: map[string][]string{name: {"unconfirmed-key"}},
+	for _, output := range []io.Writer{io.Discard, nil} {
+		file := filepath.Join(t.TempDir(), "keys.json")
+		r := &Runner{
+			options: &Options{Timeout: 5, JSON: true, CheckKeys: true, Sources: []string{name},
+				OutputFile: file, Output: output},
+			providerKeys: map[string][]string{name: {"unconfirmed-key"}},
+		}
+		require.NoError(t, r.RunEnumerationWithCtx(context.Background()))
+		data, err := os.ReadFile(file)
+		require.NoError(t, err)
+		require.Contains(t, string(data), `"status":"unverified"`)
 	}
-	require.NoError(t, r.RunEnumerationWithCtx(context.Background()))
-	data, err := os.ReadFile(file)
-	require.NoError(t, err)
-	require.Contains(t, string(data), `"status":"unverified"`)
 }
