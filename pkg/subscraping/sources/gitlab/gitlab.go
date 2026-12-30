@@ -178,14 +178,7 @@ func (s *Source) enumerate(ctx context.Context, domain, searchURL string, keys *
 					return
 				}
 			}
-			nextURL, err := url.QueryUnescape(link.URL)
-			if err != nil {
-				results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
-				run.errors.Add(1)
-				return
-			}
-
-			s.enumerate(ctx, domain, nextURL, keys, session, results, run)
+			s.enumerate(ctx, domain, link.URL, keys, session, results, run)
 		}
 	}
 }

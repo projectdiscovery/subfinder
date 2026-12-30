@@ -213,3 +213,38 @@ func TestGithub403Handling(t *testing.T) {
 		require.Equal(t, int32(2), hits.Load())
 	})
 }
+
+// RFC 8288 Link target URIs are already percent-encoded; passing them through
+// url.QueryUnescape destroys +, %20, %26, and %23 boundaries.
+func TestGithubPreservesLinkHeaderEncoding(t *testing.T) {
+	const wantRawQuery = "q=example.com+in:file&cursor=a%26b%23c%20d&page=2"
+	var page2Query string
+	var searchHits atomic.Int32
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		header := http.Header{}
+		if req.URL.Host == "api.github.com" {
+			if searchHits.Add(1) == 1 {
+				header.Set("Link", fmt.Sprintf(`<https://api.github.com/search/code?%s>; rel="next"`, wantRawQuery))
+			} else {
+				page2Query = req.URL.RawQuery
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"total_count":0,"items":[]}`)), Header: header, Request: req}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("")), Header: header, Request: req}, nil
+	})
+	extractor, err := subscraping.NewSubdomainExtractor("example.com")
+	require.NoError(t, err)
+	session := &subscraping.Session{Client: &http.Client{Transport: transport}, RequestLimiter: immediateLimiter{}, Extractor: extractor}
+
+	source := &Source{}
+	source.AddApiKeys([]string{"token"})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ctx = context.WithValue(ctx, subscraping.CtxSourceArg, source.Name())
+
+	for result := range source.Run(ctx, "example.com", session) {
+		require.NotEqual(t, subscraping.Error, result.Type, "%v", result.Error)
+	}
+	require.Equal(t, int32(2), searchHits.Load())
+	require.Equal(t, wantRawQuery, page2Query)
+}

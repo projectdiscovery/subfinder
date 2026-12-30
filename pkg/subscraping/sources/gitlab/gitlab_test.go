@@ -316,3 +316,38 @@ func TestGitlabExtractsWholeSubdomains(t *testing.T) {
 		"cert.example.com", "shop.example.com", "vault.example.com",
 	}, got)
 }
+
+// RFC 8288 Link target URIs are already percent-encoded; passing them through
+// url.QueryUnescape destroys +, %20, %26, and %23 boundaries.
+func TestGitlabPreservesLinkHeaderEncoding(t *testing.T) {
+	const wantRawQuery = "scope=blobs&search=a%26b%23c%20d+example.com&page=2"
+	var page2Query string
+	var searchHits atomic.Int32
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		header := http.Header{}
+		if req.URL.Path == "/api/v4/search" {
+			if searchHits.Add(1) == 1 {
+				header.Set("Link", fmt.Sprintf(`<https://gitlab.com/api/v4/search?%s>; rel="next"`, wantRawQuery))
+			} else {
+				page2Query = req.URL.RawQuery
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`[]`)), Header: header, Request: req}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("")), Header: header, Request: req}, nil
+	})
+	extractor, err := subscraping.NewSubdomainExtractor("example.com")
+	require.NoError(t, err)
+	session := &subscraping.Session{Client: &http.Client{Transport: transport}, RequestLimiter: immediateLimiter{}, Extractor: extractor}
+
+	source := &Source{}
+	source.AddApiKeys([]string{"token"})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ctx = context.WithValue(ctx, subscraping.CtxSourceArg, source.Name())
+
+	for result := range source.Run(ctx, "example.com", session) {
+		require.NotEqual(t, subscraping.Error, result.Type, "%v", result.Error)
+	}
+	require.Equal(t, int32(2), searchHits.Load())
+	require.Equal(t, wantRawQuery, page2Query)
+}
