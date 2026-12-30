@@ -48,13 +48,8 @@ func TestEscapesRequestURLParams(t *testing.T) {
 	for range src.Run(ctx, "ex/a?b#c", session) {
 	}
 
-	if "path" == "path" {
-		require.Contains(t, gotPath, "/dns/domain/ex%2Fa%3Fb%23c")
-		require.Contains(t, gotQuery, "key=test-key%2B1%2F2%3D3%26extra%3Dx")
-	} else {
-		require.Contains(t, gotQuery, "/dns/domain/ex%2Fa%3Fb%23c")
-		require.Contains(t, gotQuery, "key=test-key%2B1%2F2%3D3%26extra%3Dx")
-	}
+	require.Contains(t, gotPath, "/dns/domain/ex%2Fa%3Fb%23c")
+	require.Contains(t, gotQuery, "key=test-key%2B1%2F2%3D3%26extra%3Dx")
 	require.NotContains(t, gotQuery, "&x=2")
 	require.NotContains(t, gotQuery, "&extra=x")
 }

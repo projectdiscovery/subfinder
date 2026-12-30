@@ -22,9 +22,8 @@ type escapeTestLimiter struct{}
 func (escapeTestLimiter) Wait(ctx context.Context, _ string) error { return ctx.Err() }
 
 func TestEscapesRequestURLParams(t *testing.T) {
-	var gotPath, gotQuery string
+	var gotQuery string
 	tr := escapeTestTransport(func(req *http.Request) (*http.Response, error) {
-		gotPath = req.URL.EscapedPath()
 		gotQuery = req.URL.RawQuery
 		return &http.Response{
 			StatusCode: http.StatusOK,
@@ -48,13 +47,8 @@ func TestEscapesRequestURLParams(t *testing.T) {
 	for range src.Run(ctx, "ex&a=1", session) {
 	}
 
-	if "query" == "path" {
-		require.Contains(t, gotPath, "domain=ex%26a%3D1")
-		require.Contains(t, gotQuery, "key=k%2B1%26x%3D2")
-	} else {
-		require.Contains(t, gotQuery, "domain=ex%26a%3D1")
-		require.Contains(t, gotQuery, "key=k%2B1%26x%3D2")
-	}
+	require.Contains(t, gotQuery, "domain=ex%26a%3D1")
+	require.Contains(t, gotQuery, "key=k%2B1%26x%3D2")
 	require.NotContains(t, gotQuery, "&x=2")
 	require.NotContains(t, gotQuery, "&extra=x")
 }

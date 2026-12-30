@@ -48,13 +48,8 @@ func TestEscapesRequestURLParams(t *testing.T) {
 	for range src.Run(ctx, "ex/a?b#c", session) {
 	}
 
-	if "path" == "path" {
-		require.Contains(t, gotPath, "/subdomains/ex%2Fa%3Fb%23c")
-		require.Contains(t, gotQuery, "wildcard=true")
-	} else {
-		require.Contains(t, gotQuery, "/subdomains/ex%2Fa%3Fb%23c")
-		require.Contains(t, gotQuery, "wildcard=true")
-	}
+	require.Contains(t, gotPath, "/subdomains/ex%2Fa%3Fb%23c")
+	require.Contains(t, gotQuery, "wildcard=true")
 	require.NotContains(t, gotQuery, "&x=2")
 	require.NotContains(t, gotQuery, "&extra=x")
 }
