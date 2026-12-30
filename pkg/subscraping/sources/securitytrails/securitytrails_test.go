@@ -92,3 +92,80 @@ func TestSecuritytrailsReportsPlanLimit(t *testing.T) {
 	require.Equal(t, subscraping.Error, results[2].Type)
 	require.EqualError(t, results[2].Error, "results truncated at 2 of 5 subdomains by the plan limit")
 }
+
+func TestSecuritytrailsEscapesScrollAndDomainAndStopsRepeatedScroll(t *testing.T) {
+	var seenPaths []string
+	var postBodies []string
+	var scrollHits int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenPaths = append(seenPaths, r.URL.EscapedPath())
+		if r.Method == http.MethodPost {
+			var payload map[string]any
+			err := json.NewDecoder(r.Body).Decode(&payload)
+			if err != nil {
+				postBodies = append(postBodies, "INVALID_JSON")
+			} else {
+				postBodies = append(postBodies, payload["query"].(string))
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"meta": map[string]any{"scroll_id": "../../other?x=1"},
+				"records": []map[string]string{{"hostname": "a.example.com"}},
+			})
+			return
+		}
+		scrollHits++
+		if scrollHits >= 4 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"meta": map[string]any{"scroll_id": "../../other?x=1"},
+			"records": []map[string]string{{"hostname": "b.example.com"}},
+		})
+	}))
+	t.Cleanup(server.Close)
+	target, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	mrl, err := ratelimit.NewMultiLimiter(context.Background(), &ratelimit.Options{Key: "securitytrails", MaxCount: math.MaxInt32, Duration: time.Millisecond})
+	require.NoError(t, err)
+	session := &subscraping.Session{
+		Client:           &http.Client{Transport: &rewriteTransport{target: target}, Timeout: 5 * time.Second},
+		MultiRateLimiter: mrl,
+	}
+	ctx := context.WithValue(context.Background(), subscraping.CtxSourceArg, "securitytrails")
+	s := &Source{}
+	s.AddApiKeys([]string{"k"})
+	for range s.Run(ctx, `example.com"}`, session) {
+	}
+	require.Equal(t, []string{"/v1/domains/list", "/v1/scroll/..%2F..%2Fother%3Fx=1"}, seenPaths)
+	require.Equal(t, 1, scrollHits, "repeated scroll_id must stop pagination")
+	require.NotEqual(t, "INVALID_JSON", postBodies[0], "domain must not break JSON body")
+	require.Equal(t, `apex_domain='example.com"}'`, postBodies[0])
+}
+
+func TestSecuritytrailsFallbackEscapesDomain(t *testing.T) {
+	var fallbackPath string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		fallbackPath = r.URL.EscapedPath()
+		_ = json.NewEncoder(w).Encode(map[string]any{"subdomains": []string{}})
+	}))
+	t.Cleanup(server.Close)
+	target, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	mrl, err := ratelimit.NewMultiLimiter(context.Background(), &ratelimit.Options{Key: "securitytrails", MaxCount: math.MaxInt32, Duration: time.Millisecond})
+	require.NoError(t, err)
+	session := &subscraping.Session{
+		Client:           &http.Client{Transport: &rewriteTransport{target: target}, Timeout: 5 * time.Second},
+		MultiRateLimiter: mrl,
+	}
+	ctx := context.WithValue(context.Background(), subscraping.CtxSourceArg, "securitytrails")
+	s := &Source{}
+	s.AddApiKeys([]string{"k"})
+	for range s.Run(ctx, "../../evil", session) {
+	}
+	require.Equal(t, "/v1/domain/..%2F..%2Fevil/subdomains", fallbackPath)
+}
