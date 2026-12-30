@@ -10,10 +10,10 @@ require (
 	github.com/projectdiscovery/chaos-client v0.5.2
 	github.com/projectdiscovery/dnsx v1.3.1
 	github.com/projectdiscovery/fdmax v0.0.9
-	github.com/projectdiscovery/gologger v1.1.80
-	github.com/projectdiscovery/ratelimit v0.1.4
-	github.com/projectdiscovery/retryablehttp-go v1.3.40
-	github.com/projectdiscovery/utils v0.12.2
+	github.com/projectdiscovery/gologger v1.1.81
+	github.com/projectdiscovery/ratelimit v0.1.5
+	github.com/projectdiscovery/retryablehttp-go v1.3.41
+	github.com/projectdiscovery/utils v0.12.3
 	github.com/rs/xid v1.5.0
 	github.com/stretchr/testify v1.12.1
 	github.com/tomnomnom/linkheader v0.0.0-20180905144013-02ca5825eb80
@@ -43,7 +43,7 @@ require (
 	github.com/dsnet/compress v0.0.2-0.20230904184137-39efe44ab707 // indirect
 	github.com/ebitengine/purego v0.10.0 // indirect
 	github.com/fatih/color v1.15.0 // indirect
-	github.com/gaissmai/bart v0.30.0 // indirect
+	github.com/gaissmai/bart v0.31.2 // indirect
 	github.com/go-ole/go-ole v1.2.6 // indirect
 	github.com/golang/snappy v0.0.4 // indirect
 	github.com/google/go-github/v92 v92.0.0 // indirect
@@ -65,10 +65,10 @@ require (
 	github.com/power-devops/perfstat v0.0.0-20240221224432-82ca36839d55 // indirect
 	github.com/projectdiscovery/blackrock v0.0.4 // indirect
 	github.com/projectdiscovery/cdncheck v1.4.0 // indirect
-	github.com/projectdiscovery/fastdialer v0.6.8 // indirect
-	github.com/projectdiscovery/hmap v0.0.110 // indirect
+	github.com/projectdiscovery/fastdialer v0.6.9 // indirect
+	github.com/projectdiscovery/hmap v0.0.111 // indirect
 	github.com/projectdiscovery/machineid v0.0.0-20250715113114-c77eb3567582 // indirect
-	github.com/projectdiscovery/networkpolicy v0.1.63 // indirect
+	github.com/projectdiscovery/networkpolicy v0.1.64 // indirect
 	github.com/refraction-networking/utls v1.8.2 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/saintfish/chardet v0.0.0-20230101081208-5e3ef4b5456d // indirect
@@ -109,7 +109,7 @@ require (
 	github.com/modern-go/reflect2 v1.0.2 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/projectdiscovery/goflags v0.2.5
-	github.com/projectdiscovery/retryabledns v1.1.1 // indirect
+	github.com/projectdiscovery/retryabledns v1.1.2 // indirect
 	golang.org/x/net v0.64.0
 	golang.org/x/sys v0.51.0 // indirect
 )
