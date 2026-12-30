@@ -288,7 +288,10 @@ func (s *Source) processItems(ctx context.Context, items []item, name string, se
 
 // Normalize content before matching: query unescape, and turn tabs and new line chars into spaces
 func normalizeContent(content string) string {
-	normalizedContent, _ := url.QueryUnescape(content)
+	normalizedContent, err := url.QueryUnescape(content)
+	if err != nil {
+		normalizedContent = content
+	}
 	// Escaped whitespace separates hosts. Deleting it would join a host with
 	// the text after it, so the extractor would reject the host.
 	normalizedContent = strings.ReplaceAll(normalizedContent, "\\t", " ")
