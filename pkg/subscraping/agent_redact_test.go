@@ -701,3 +701,25 @@ func TestSecretHeaderValues_QuotedCookieAndJSONEscapes(t *testing.T) {
 		})
 	}
 }
+
+func TestSecretHeaderValues_RawAuthEscapedAndCookiesDoNotEvictQuery(t *testing.T) {
+	// Raw Authorization credential (e.g., Chaos) with reserved URL characters.
+	rawAuth := "opaque/key+value"
+	escapedAuth := url.QueryEscape(rawAuth)
+	hAuth := http.Header{}
+	hAuth.Set("Authorization", rawAuth)
+	sAuth := secretHeaderValues(hAuth)
+	assert.NotContains(t, redactSecretsIn("bad key="+escapedAuth, sAuth), escapedAuth)
+
+	// 16 quoted cookies (64 variant spellings) must not displace a query credential.
+	hCookies := http.Header{}
+	parts := make([]string, 0, 16)
+	for i := range 16 {
+		parts = append(parts, fmt.Sprintf(`c%d="opaque-cookie-%02d-value"`, i, i))
+	}
+	hCookies.Set("Cookie", strings.Join(parts, "; "))
+	origURL := "https://example.test/api?key=" + testAPIKey
+	redactedURL := redactURLString(origURL, nil)
+	merged := mergeSecrets(secretHeaderValues(hCookies), secretQueryValues(origURL, redactedURL))
+	assert.Equal(t, "query=redacted", redactSecretsIn("query="+testAPIKey, merged))
+}

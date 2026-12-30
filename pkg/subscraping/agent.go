@@ -503,6 +503,7 @@ func secretHeaderValues(headers http.Header) []string {
 				continue
 			}
 			add(val)
+			add(url.QueryEscape(val))
 			addJSONEscaped(val)
 			if lower == "authorization" || lower == "proxy-authorization" {
 				if idx := strings.IndexAny(val, " \t"); idx > 0 {
@@ -578,17 +579,18 @@ func mergeSecrets(first, second []string) []string {
 	if len(second) == 0 {
 		return first
 	}
-	capHint := len(first)
-	if capHint >= maxSecretReplacements {
-		capHint = maxSecretReplacements
-	} else {
-		capHint += min(len(second), maxSecretReplacements-capHint)
-	}
+	// Keep both bounded sets (headers and query secrets) so many encoded cookie
+	// variants cannot evict query credentials. redactSecretsIn still enforces
+	// maxSecretReplacements on values that actually appear in the text.
+	maxMerged := 2 * maxSecretReplacements
+	firstCap := min(len(first), maxSecretReplacements)
+	secondCap := min(len(second), maxSecretReplacements)
+	capHint := firstCap + secondCap
 	seen := make(map[string]struct{}, capHint)
 	merged := make([]string, 0, capHint)
 	for _, list := range [][]string{first, second} {
 		for _, secret := range list {
-			if len(merged) >= maxSecretReplacements {
+			if len(merged) >= maxMerged {
 				break
 			}
 			if _, dup := seen[secret]; dup {
