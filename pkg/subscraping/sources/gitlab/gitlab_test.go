@@ -351,3 +351,78 @@ func TestGitlabPreservesLinkHeaderEncoding(t *testing.T) {
 	require.Equal(t, int32(2), searchHits.Load())
 	require.Equal(t, wantRawQuery, page2Query)
 }
+
+func TestGitlabExtractsSearchDataWhenRawFileUnavailable(t *testing.T) {
+	tests := []struct {
+		name       string
+		data       string
+		rawStatus  int
+		rawBody    string
+		wantHosts  []string
+		wantErrors int
+	}{
+		{
+			name:      "404 keeps subdomains from search snippet",
+			data:      "https://snippet.example.com/\nhttps://other.example.com/",
+			rawStatus: http.StatusNotFound,
+			rawBody:   "not found",
+			wantHosts: []string{"snippet.example.com", "other.example.com"},
+		},
+		{
+			name:      "404 with empty snippet emits nothing",
+			data:      "",
+			rawStatus: http.StatusNotFound,
+			rawBody:   "not found",
+		},
+		{
+			name:       "500 reports error and keeps search snippet",
+			data:       "https://fallback.example.com/",
+			rawStatus:  http.StatusInternalServerError,
+			rawBody:    "internal error",
+			wantHosts:  []string{"fallback.example.com"},
+			wantErrors: 1,
+		},
+		{
+			name:      "200 extracts from both raw file and search snippet without duplicating shared hosts",
+			data:      "https://shared.example.com/\nhttps://snippet.example.com/",
+			rawStatus: http.StatusOK,
+			rawBody:   "https://raw.example.com/\nhttps://shared.example.com/\n",
+			wantHosts: []string{"raw.example.com", "shared.example.com", "snippet.example.com"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/api/v4/search" {
+					body := fmt.Sprintf(`[{"data":%q,"project_id":1,"path":"a.txt","ref":"main"}]`, tt.data)
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: req}, nil
+				}
+				return &http.Response{StatusCode: tt.rawStatus, Body: io.NopCloser(strings.NewReader(tt.rawBody)), Header: http.Header{}, Request: req}, nil
+			})
+			extractor, err := subscraping.NewSubdomainExtractor("example.com")
+			require.NoError(t, err)
+			session := &subscraping.Session{Client: &http.Client{Transport: transport}, RequestLimiter: immediateLimiter{}, Extractor: extractor}
+
+			source := &Source{}
+			source.AddApiKeys([]string{"token"})
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			ctx = context.WithValue(ctx, subscraping.CtxSourceArg, source.Name())
+
+			var gotHosts []string
+			var gotErrors int
+			for result := range source.Run(ctx, "example.com", session) {
+				switch result.Type {
+				case subscraping.Subdomain:
+					gotHosts = append(gotHosts, result.Value)
+				case subscraping.Error:
+					gotErrors++
+				}
+			}
+			require.Equal(t, tt.wantErrors, gotErrors)
+			require.ElementsMatch(t, tt.wantHosts, gotHosts)
+			require.Equal(t, len(tt.wantHosts), source.Statistics().Results)
+		})
+	}
+}
