@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -240,7 +242,7 @@ func (s *Session) HTTPRequest(ctx context.Context, method, requestURL, cookies s
 
 	req, err := http.NewRequestWithContext(ctx, method, requestURL, body)
 	if err != nil {
-		return nil, redactHTTPError(err, []func(string) string{redactURL})
+		return nil, redactHTTPError(err, []func(string) string{redactURL}, nil)
 	}
 
 	req.Header.Set("User-Agent", uarand.GetRandom())
@@ -305,7 +307,7 @@ func (s *Session) Close() {
 func httpRequestWrapper(client *http.Client, request *http.Request, maxResponseBodySize int64, redactURL ...func(string) string) (*http.Response, error) {
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, redactHTTPError(err, redactURL)
+		return nil, redactHTTPError(err, redactURL, request.Header)
 	}
 
 	// Optionally cap the untrusted response body centrally so every source
@@ -335,7 +337,7 @@ func httpRequestWrapper(client *http.Client, request *http.Request, maxResponseB
 				Reader: restored,
 				Closer: response.Body,
 			}
-			bodyText := redactSecretsIn(string(body), secretQueryValues(rawRequestURL, redactedRequestURL))
+			bodyText := redactSecretsIn(string(body), mergeSecrets(secretHeaderValues(request.Header), secretQueryValues(rawRequestURL, redactedRequestURL)))
 			return fmt.Sprintf("Response for failed request against %s:\n%s", requestURL, bodyText)
 		})
 		return response, &StatusCodeError{StatusCode: response.StatusCode, URL: requestURL}
@@ -353,7 +355,7 @@ func redactURLString(rawURL string, redactURL []func(string) string) string {
 	return rawURL
 }
 
-func redactHTTPError(err error, redactURL []func(string) string) error {
+func redactHTTPError(err error, redactURL []func(string) string, headers http.Header) error {
 	if err == nil {
 		return err
 	}
@@ -361,7 +363,9 @@ func redactHTTPError(err error, redactURL []func(string) string) error {
 	if errors.As(err, &urlErr) {
 		redacted := *urlErr
 		redacted.URL = redactURLString(urlErr.URL, redactURL)
-		redacted.Err = redactErrorText(urlErr.Err, secretQueryValues(urlErr.URL, redacted.URL), redactURL)
+		secrets := mergeSecrets(secretHeaderValues(headers), secretQueryValues(urlErr.URL, redacted.URL))
+		redacted.URL = redactSecretsIn(redacted.URL, secrets)
+		redacted.Err = redactErrorText(urlErr.Err, secrets, redactURL)
 		return &redacted
 	}
 	return err
@@ -417,6 +421,197 @@ func secretQueryValues(original, redacted string) []string {
 	return secrets
 }
 
+// credentialHeaderNames lists request headers used to carry API keys, tokens,
+// or session credentials. Names are compared in lowercase.
+var credentialHeaderNames = map[string]struct{}{
+	"authorization":       {},
+	"proxy-authorization": {},
+	"cookie":              {},
+	"apikey":              {},
+	"api-key":             {},
+	"x-api-key":           {},
+	"x-apikey":            {},
+	"x-api-access":        {},
+	"x-access-token":      {},
+	"x-auth-token":        {},
+	"x-api-token":         {},
+	"private-token":       {},
+	"x-quaketoken":        {},
+	"x-blobr-key":         {},
+}
+
+// secretHeaderValues returns credential values carried in sensitive request
+// headers so echoed secrets in failed response bodies or transport errors are
+// masked alongside query-string credentials. Each value appears once, longest
+// first, up to maxSecretReplacements.
+func secretHeaderValues(headers http.Header) []string {
+	if len(headers) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(headers))
+	for name := range headers {
+		if _, sensitive := credentialHeaderNames[strings.ToLower(name)]; sensitive {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	sort.Strings(names)
+
+	seen := make(map[string]struct{})
+	var secrets []string
+	add := func(secret string) {
+		if len(secrets) >= maxSecretReplacements || secret == "" || secret == "redacted" {
+			return
+		}
+		if _, dup := seen[secret]; dup {
+			return
+		}
+		seen[secret] = struct{}{}
+		secrets = append(secrets, secret)
+	}
+	addJSONEscaped := func(secret string) {
+		if escaped := jsonEscapedSecret(secret); escaped != "" {
+			add(escaped)
+		}
+		if escaped := jsonEscapedNoHTMLSecret(secret); escaped != "" {
+			add(escaped)
+		}
+	}
+
+	for _, name := range names {
+		lower := strings.ToLower(name)
+		for _, raw := range headers[name] {
+			val := strings.TrimSpace(raw)
+			if val == "" {
+				continue
+			}
+			if lower == "cookie" {
+				for _, part := range strings.Split(val, ";") {
+					_, cval, hasEq := strings.Cut(part, "=")
+					if !hasEq {
+						continue
+					}
+					cval = strings.TrimSpace(cval)
+					if len(cval) >= 4 {
+						add(cval)
+						add(url.QueryEscape(cval))
+						addJSONEscaped(cval)
+					}
+					if len(cval) >= 2 && cval[0] == '"' && cval[len(cval)-1] == '"' {
+						unquoted := cval[1 : len(cval)-1]
+						if len(unquoted) >= 4 {
+							add(unquoted)
+							add(url.QueryEscape(unquoted))
+							addJSONEscaped(unquoted)
+						}
+					}
+				}
+				continue
+			}
+			add(val)
+			add(url.QueryEscape(val))
+			addJSONEscaped(val)
+			if lower == "authorization" || lower == "proxy-authorization" {
+				if idx := strings.IndexAny(val, " \t"); idx > 0 {
+					scheme := val[:idx]
+					rest := strings.TrimSpace(val[idx+1:])
+					if rest != "" {
+						if strings.EqualFold(scheme, "bearer") || strings.EqualFold(scheme, "token") {
+							add(rest)
+							add(url.QueryEscape(rest))
+							addJSONEscaped(rest)
+						} else if strings.EqualFold(scheme, "basic") {
+							add(rest)
+							add(url.QueryEscape(rest))
+							if decoded, err := base64.StdEncoding.DecodeString(rest); err == nil {
+								decStr := string(decoded)
+								if _, pass, hasColon := strings.Cut(decStr, ":"); hasColon {
+									add(decStr)
+									addJSONEscaped(decStr)
+									if pass != "" {
+										add(pass)
+										add(url.QueryEscape(pass))
+										addJSONEscaped(pass)
+									}
+								}
+							}
+						}
+					}
+				}
+				continue
+			}
+			add(url.QueryEscape(val))
+			addJSONEscaped(val)
+		}
+	}
+	sort.SliceStable(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	return secrets
+}
+
+// jsonEscapedSecret returns s encoded as a JSON string body (without outer
+// quotes) so passwords containing quotes, backslashes, or control characters
+// are masked when echoed inside JSON error bodies.
+func jsonEscapedSecret(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil || len(b) < 2 {
+		return ""
+	}
+	return string(b[1 : len(b)-1])
+}
+
+// jsonEscapedNoHTMLSecret returns s encoded as a JSON string body with HTML
+// escaping disabled, matching servers that echo &, <, or > literally inside JSON.
+func jsonEscapedNoHTMLSecret(s string) string {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(s); err != nil {
+		return ""
+	}
+	b := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+	if len(b) < 2 {
+		return ""
+	}
+	return string(b[1 : len(b)-1])
+}
+
+// mergeSecrets combines two secret lists while preserving first before second
+// when capping at maxSecretReplacements, so header secrets are not evicted by
+// many query parameters.
+func mergeSecrets(first, second []string) []string {
+	if len(first) == 0 {
+		return second
+	}
+	if len(second) == 0 {
+		return first
+	}
+	// Keep both bounded sets (headers and query secrets) so many encoded cookie
+	// variants cannot evict query credentials. redactSecretsIn still enforces
+	// maxSecretReplacements on values that actually appear in the text.
+	maxMerged := 2 * maxSecretReplacements
+	firstCap := min(len(first), maxSecretReplacements)
+	secondCap := min(len(second), maxSecretReplacements)
+	capHint := firstCap + secondCap
+	seen := make(map[string]struct{}, capHint)
+	merged := make([]string, 0, capHint)
+	for _, list := range [][]string{first, second} {
+		for _, secret := range list {
+			if len(merged) >= maxMerged {
+				break
+			}
+			if _, dup := seen[secret]; dup {
+				continue
+			}
+			seen[secret] = struct{}{}
+			merged = append(merged, secret)
+		}
+	}
+	sort.SliceStable(merged, func(i, j int) bool { return len(merged[i]) > len(merged[j]) })
+	return merged
+}
+
 // maxSecretReplacements bounds how many distinct secret values are expanded
 // into a replacer, so a huge query cannot amplify memory.
 const maxSecretReplacements = 64
@@ -427,9 +622,12 @@ func redactSecretsIn(text string, secrets []string) string {
 	if len(secrets) == 0 {
 		return text
 	}
-	pairs := make([]string, 0, 2*maxSecretReplacements)
+	// Match the 2*maxSecretReplacements bound used by mergeSecrets so both
+	// bounded header and query sets can be masked together.
+	maxPairs := 4 * maxSecretReplacements
+	pairs := make([]string, 0, maxPairs)
 	for _, secret := range secrets {
-		if len(pairs) >= 2*maxSecretReplacements {
+		if len(pairs) >= maxPairs {
 			break
 		}
 		if strings.Contains(text, secret) {

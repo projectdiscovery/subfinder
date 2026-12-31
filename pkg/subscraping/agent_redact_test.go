@@ -2,6 +2,8 @@ package subscraping
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -457,4 +459,291 @@ func TestHTTPRequestWrapper_WrappedErrorKeepsTemporary(t *testing.T) {
 	var urlErr *url.Error
 	require.ErrorAs(t, err, &urlErr)
 	assert.True(t, urlErr.Temporary()) //nolint:staticcheck // Temporary is deprecated but still forwarded
+}
+
+// TestHTTPRequestWrapper_RedactsHeaderSecretsInFailedResponseBody verifies that
+// secrets sent in authentication headers are masked when a non-200 response
+// echoes them into the debug log, while leaving the returned body intact.
+func TestHTTPRequestWrapper_RedactsHeaderSecretsInFailedResponseBody(t *testing.T) {
+	const basicUser = "acct-user"
+	const basicPass = "b4s1c-s3cr3t-pass"
+	basicRaw := basicUser + ":" + basicPass
+	basicEncoded := "Basic " + "YWNjdC11c2VyOmI0czFjLXMzY3IzdC1wYXNz"
+
+	tests := []struct {
+		name     string
+		header   string
+		value    string
+		body     string
+		leaks    []string
+		wantBody string
+	}{
+		{
+			name:     "bearer authorization",
+			header:   "Authorization",
+			value:    "Bearer " + testAPIKey,
+			body:     `{"error":"rejected Bearer ` + testAPIKey + `"}`,
+			leaks:    []string{testAPIKey},
+			wantBody: `{"error":"rejected redacted"}`,
+		},
+		{
+			name:     "github token authorization",
+			header:   "Authorization",
+			value:    "token " + testAPIKey,
+			body:     `{"message":"bad credentials: ` + testAPIKey + `"}`,
+			leaks:    []string{testAPIKey},
+			wantBody: `{"message":"bad credentials: redacted"}`,
+		},
+		{
+			name:     "raw authorization (chaos)",
+			header:   "Authorization",
+			value:    testAPIKey,
+			body:     `{"error":"invalid key ` + testAPIKey + `"}`,
+			leaks:    []string{testAPIKey},
+			wantBody: `{"error":"invalid key redacted"}`,
+		},
+		{
+			name:     "basic authorization decoded password",
+			header:   "Authorization",
+			value:    basicEncoded,
+			body:     `{"error":"denied for ` + basicRaw + `"}`,
+			leaks:    []string{basicPass, basicRaw, "YWNjdC11c2VyOmI0czFjLXMzY3IzdC1wYXNz"},
+			wantBody: `{"error":"denied for redacted"}`,
+		},
+		{
+			name:     "X-API-Key header",
+			header:   "X-API-Key",
+			value:    testAPIKey,
+			body:     `{"error":"invalid key ` + testAPIKey + `"}`,
+			leaks:    []string{testAPIKey},
+			wantBody: `{"error":"invalid key redacted"}`,
+		},
+		{
+			name:     "PRIVATE-TOKEN header (gitlab)",
+			header:   "PRIVATE-TOKEN",
+			value:    testAPIKey,
+			body:     `{"message":"invalid token ` + testAPIKey + `"}`,
+			leaks:    []string{testAPIKey},
+			wantBody: `{"message":"invalid token redacted"}`,
+		},
+		{
+			name:     "X-QuakeToken header",
+			header:   "X-QuakeToken",
+			value:    testAPIKey,
+			body:     `{"message":"bad ` + testAPIKey + `"}`,
+			leaks:    []string{testAPIKey},
+			wantBody: `{"message":"bad redacted"}`,
+		},
+		{
+			name:     "X-BLOBR-KEY header",
+			header:   "X-BLOBR-KEY",
+			value:    testAPIKey,
+			body:     `{"message":"bad ` + testAPIKey + `"}`,
+			leaks:    []string{testAPIKey},
+			wantBody: `{"message":"bad redacted"}`,
+		},
+		{
+			name:     "X-API-Access header (dnsrepo)",
+			header:   "X-API-Access",
+			value:    testAPIKey,
+			body:     `{"message":"bad ` + testAPIKey + `"}`,
+			leaks:    []string{testAPIKey},
+			wantBody: `{"message":"bad redacted"}`,
+		},
+		{
+			name:     "non-canonical lowercase header key",
+			header:   "x-apikey",
+			value:    testAPIKey,
+			body:     `{"message":"bad ` + testAPIKey + `"}`,
+			leaks:    []string{testAPIKey},
+			wantBody: `{"message":"bad redacted"}`,
+		},
+		{
+			name:     "cookie session value",
+			header:   "Cookie",
+			value:    "a=1; session=" + testAPIKey,
+			body:     `{"error":"expired ` + testAPIKey + `"}`,
+			leaks:    []string{testAPIKey},
+			wantBody: `{"error":"expired redacted"}`,
+		},
+		{
+			name:     "basic authorization short password under four chars",
+			header:   "Authorization",
+			value:    "Basic YWNjdC11c2VyOmFiYw==",
+			body:     `{"error":"invalid password abc"}`,
+			leaks:    []string{"abc", "acct-user:abc", "YWNjdC11c2VyOmFiYw=="},
+			wantBody: `{"error":"invalid password redacted"}`,
+		},
+		{
+			name:     "basic authorization json-escaped password",
+			header:   "Authorization",
+			value:    "Basic YWNjdC11c2VyOnA0c3Mid29yZA==",
+			body:     `{"error":"invalid password p4ss\"word"}`,
+			leaks:    []string{`p4ss"word`, `p4ss"word`, "YWNjdC11c2VyOnA0c3Mid29yZA=="},
+			wantBody: `{"error":"invalid password redacted"}`,
+		},
+		{
+			name:     "non-secret organization header stays visible",
+			header:   "X-Organization-ID",
+			value:    "org-12345",
+			body:     `{"error":"unknown org org-12345"}`,
+			leaks:    nil,
+			wantBody: `{"error":"unknown org org-12345"}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := setTestLogLevel(t, levels.LevelDebug)
+			body := tt.body
+			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusForbidden,
+					Body:       io.NopCloser(strings.NewReader(body)),
+					Header:     http.Header{},
+				}, nil
+			})}
+			req, err := http.NewRequest(http.MethodGet, "https://example.test/api/v1/domain", nil)
+			require.NoError(t, err)
+			if tt.header == "x-apikey" {
+				req.Header[tt.header] = []string{tt.value}
+			} else {
+				req.Header.Set(tt.header, tt.value)
+			}
+
+			resp, err := httpRequestWrapper(client, req, 0)
+			require.NotNil(t, resp)
+			defer func() { _ = resp.Body.Close() }()
+
+			var statusErr *StatusCodeError
+			require.ErrorAs(t, err, &statusErr)
+			for _, leak := range tt.leaks {
+				assert.NotContains(t, err.Error(), leak)
+				assert.NotContains(t, logs.combined(), leak)
+			}
+			assert.Contains(t, logs.combined(), tt.wantBody)
+
+			restored, readErr := io.ReadAll(resp.Body)
+			require.NoError(t, readErr)
+			assert.Equal(t, body, string(restored))
+		})
+	}
+}
+
+// TestHTTPRequestWrapper_RedactsHeaderSecretOnTransportError checks that a
+// transport error echoing an authentication header value is redacted while
+// keeping Wrapped error helpers intact.
+func TestHTTPRequestWrapper_RedactsHeaderSecretOnTransportError(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return nil, errors.New("upstream rejected Authorization: " + req.Header.Get("Authorization"))
+	})}
+	req, err := http.NewRequest(http.MethodGet, "https://example.test/api", nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+testAPIKey)
+
+	_, err = httpRequestWrapper(client, req, 0)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), testAPIKey)
+	assert.Contains(t, err.Error(), "Authorization: redacted")
+}
+
+func TestRedactHTTPError_MasksHeaderSecretInURLPath(t *testing.T) {
+	headers := http.Header{}
+	headers.Set("X-API-Key", testAPIKey)
+	orig := &url.Error{
+		Op:  "Get",
+		URL: "https://example.test/" + testAPIKey,
+		Err: errors.New("rejected header " + testAPIKey),
+	}
+	redacted := redactHTTPError(orig, nil, headers)
+	require.Error(t, redacted)
+	assert.NotContains(t, redacted.Error(), testAPIKey)
+	assert.Contains(t, redacted.Error(), "https://example.test/redacted")
+}
+
+func TestSecretHeaderValues_QuotedCookieAndJSONEscapes(t *testing.T) {
+	// Quoted cookie echoed without quotes.
+	hCookie := http.Header{}
+	hCookie.Set("Cookie", `session="`+testAPIKey+`"`)
+	secrets := secretHeaderValues(hCookie)
+	assert.Equal(t, `{"error":"expired redacted"}`, redactSecretsIn(`{"error":"expired `+testAPIKey+`"}`, secrets))
+
+	// Short non-secret cookies remain untouched so common flags do not corrupt error text.
+	hShortCookie := http.Header{}
+	hShortCookie.Set("Cookie", "lang=en; v=1; s=abc")
+	assert.Empty(t, secretHeaderValues(hShortCookie))
+
+	// Header credentials with quotes, backslashes, and HTML characters under both
+	// json.Marshal escaping and SetEscapeHTML(false).
+	rawCred := `p"a\b&c<d`
+	marshalEscaped, err := json.Marshal(rawCred)
+	require.NoError(t, err)
+	marshalBody := string(marshalEscaped[1 : len(marshalEscaped)-1])
+	noHTMLBody := `p\"a\\b&c<d`
+
+	cases := []struct {
+		name  string
+		key   string
+		value string
+	}{
+		{"x-api-key", "X-API-Key", rawCred},
+		{"bearer", "Authorization", "Bearer " + rawCred},
+		{"token", "Authorization", "Token " + rawCred},
+		{"basic", "Authorization", "Basic " + base64.StdEncoding.EncodeToString([]byte("user:"+rawCred))},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := http.Header{}
+			h.Set(tc.key, tc.value)
+			s := secretHeaderValues(h)
+			assert.NotContains(t, redactSecretsIn(marshalBody, s), marshalBody)
+			assert.NotContains(t, redactSecretsIn(noHTMLBody, s), noHTMLBody)
+		})
+	}
+}
+
+func TestSecretHeaderValues_RawAuthEscapedAndCookiesDoNotEvictQuery(t *testing.T) {
+	// Raw Authorization credential (e.g., Chaos) with reserved URL characters.
+	rawAuth := "opaque/key+value"
+	escapedAuth := url.QueryEscape(rawAuth)
+	hAuth := http.Header{}
+	hAuth.Set("Authorization", rawAuth)
+	sAuth := secretHeaderValues(hAuth)
+	assert.NotContains(t, redactSecretsIn("bad key="+escapedAuth, sAuth), escapedAuth)
+
+	// 16 quoted cookies (64 variant spellings) must not displace a query credential.
+	hCookies := http.Header{}
+	parts := make([]string, 0, 16)
+	for i := range 16 {
+		parts = append(parts, fmt.Sprintf(`c%d="opaque-cookie-%02d-value"`, i, i))
+	}
+	hCookies.Set("Cookie", strings.Join(parts, "; "))
+	origURL := "https://example.test/api?key=" + testAPIKey
+	redactedURL := redactURLString(origURL, nil)
+	merged := mergeSecrets(secretHeaderValues(hCookies), secretQueryValues(origURL, redactedURL))
+	assert.Equal(t, "query=redacted", redactSecretsIn("query="+testAPIKey, merged))
+}
+
+func TestRedactSecretsIn_HeaderKeptAlongsideMaxQuerySecrets(t *testing.T) {
+	headerSecret := "hdr-short"
+	headers := http.Header{}
+	headers.Set("X-API-Key", headerSecret)
+	var b strings.Builder
+	b.WriteString("https://example.test/api?")
+	for i := range maxSecretReplacements {
+		if i > 0 {
+			b.WriteByte('&')
+		}
+		fmt.Fprintf(&b, "apikey%d=long-query-secret-value-%02d", i, i)
+	}
+	origURL := b.String()
+	redactedURL := redactURLString(origURL, nil)
+	merged := mergeSecrets(secretHeaderValues(headers), secretQueryValues(origURL, redactedURL))
+	var body strings.Builder
+	body.WriteString(headerSecret)
+	for _, s := range merged {
+		body.WriteByte(' ')
+		body.WriteString(s)
+	}
+	assert.NotContains(t, redactSecretsIn(body.String(), merged), headerSecret)
 }
