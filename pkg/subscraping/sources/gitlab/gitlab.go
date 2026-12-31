@@ -132,15 +132,16 @@ func (s *Source) enumerate(ctx context.Context, domain, searchURL string, keys *
 				return session.Get(ctx, fileUrl, "", map[string]string{"PRIVATE-TOKEN": key})
 			})
 			defer session.DiscardHTTPResponse(resp)
+			var seen map[string]struct{}
 			if err != nil {
 				if resp == nil || resp.StatusCode != http.StatusNotFound {
 					results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
 					run.errors.Add(1)
-					return
 				}
-			}
-
-			if resp != nil && resp.StatusCode == http.StatusOK {
+			} else if resp != nil && resp.StatusCode == http.StatusOK {
+				if item.Data != "" {
+					seen = make(map[string]struct{})
+				}
 				scanner := bufio.NewScanner(resp.Body)
 				// Minified files can hold lines over the 64KB default.
 				scanner.Buffer(nil, 10*1024*1024+1)
@@ -150,6 +151,9 @@ func (s *Source) enumerate(ctx context.Context, domain, searchURL string, keys *
 						continue
 					}
 					for _, subdomain := range extractSubdomains(session.Extractor, domain, line) {
+						if seen != nil {
+							seen[strings.ToLower(subdomain)] = struct{}{}
+						}
 						results <- subscraping.Result{Source: s.Name(), Type: subscraping.Subdomain, Value: subdomain}
 						run.results.Add(1)
 					}
@@ -157,6 +161,16 @@ func (s *Source) enumerate(ctx context.Context, domain, searchURL string, keys *
 				if err := scanner.Err(); err != nil {
 					results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
 					run.errors.Add(1)
+				}
+			}
+
+			if item.Data != "" && ctx.Err() == nil {
+				for _, subdomain := range extractSubdomains(session.Extractor, domain, item.Data) {
+					if _, dup := seen[strings.ToLower(subdomain)]; dup {
+						continue
+					}
+					results <- subscraping.Result{Source: s.Name(), Type: subscraping.Subdomain, Value: subdomain}
+					run.results.Add(1)
 				}
 			}
 		}(it)
