@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -89,14 +90,22 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			forbidden = false
 
 			if scrollId == "" {
-				var requestBody = fmt.Appendf(nil, `{"query":"apex_domain='%s'"}`, domain)
+				escapedDomain := strings.ReplaceAll(strings.ReplaceAll(domain, `\`, `\\`), `'`, `\'`)
+				requestBody, marshalErr := jsoniter.Marshal(struct {
+					Query string `json:"query"`
+				}{Query: "apex_domain='" + escapedDomain + "'"})
+				if marshalErr != nil {
+					results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: marshalErr}
+					stats.Errors++
+					return
+				}
 				resp, err = send(func(headers map[string]string) (*http.Response, error) {
 					return session.Post(ctx, "https://api.securitytrails.com/v1/domains/list?include_ips=false&scroll=true", "",
 						headers, bytes.NewReader(requestBody))
 				})
 			} else {
 				resp, err = send(func(headers map[string]string) (*http.Response, error) {
-					return session.Get(ctx, fmt.Sprintf("https://api.securitytrails.com/v1/scroll/%s", scrollId), "", headers)
+					return session.Get(ctx, fmt.Sprintf("https://api.securitytrails.com/v1/scroll/%s", url.PathEscape(scrollId)), "", headers)
 				})
 			}
 
@@ -104,7 +113,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 				// The 403 body is about to be replaced, so drain it first.
 				session.DiscardHTTPResponse(resp)
 				resp, err = send(func(headers map[string]string) (*http.Response, error) {
-					return session.Get(ctx, fmt.Sprintf("https://api.securitytrails.com/v1/domain/%s/subdomains", domain), "", headers)
+					return session.Get(ctx, fmt.Sprintf("https://api.securitytrails.com/v1/domain/%s/subdomains", url.PathEscape(domain)), "", headers)
 				})
 			}
 
@@ -150,7 +159,9 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			} else {
 				// Keep the query's casing when qualifying and filtering labels.
 				labels := strings.Split(domain, ".")
-				apex = strings.Join(labels[len(labels)-strings.Count(apex, ".")-1:], ".")
+				if idx := len(labels) - strings.Count(apex, ".") - 1; idx >= 0 {
+					apex = strings.Join(labels[idx:], ".")
+				}
 			}
 			for _, label := range securityTrailsResponse.Subdomains {
 				select {
@@ -181,7 +192,9 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 
 			scrollId = securityTrailsResponse.Meta.ScrollID
 
-			if scrollId == "" {
+			// SecurityTrails usually returns the same scroll_id on every page,
+			// so stop on a page without records rather than on a repeated ID.
+			if scrollId == "" || len(securityTrailsResponse.Records) == 0 {
 				break
 			}
 		}
