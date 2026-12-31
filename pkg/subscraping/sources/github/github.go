@@ -216,14 +216,15 @@ func (s *Source) processItems(ctx context.Context, items []item, name string, se
 			run.requests.Add(1)
 			resp, err := session.SimpleGet(ctx, rawURL(responseItem.HTMLURL))
 			if err != nil {
-				if resp != nil && resp.StatusCode != http.StatusNotFound {
-					session.DiscardHTTPResponse(resp)
+				session.DiscardHTTPResponse(resp)
+				// The index can still list a file that was deleted or renamed
+				// since, so only its raw copy is skipped: the text matches below
+				// still hold its subdomains.
+				if resp == nil || resp.StatusCode != http.StatusNotFound {
+					errChan <- err
+					return
 				}
-				errChan <- err
-				return
-			}
-
-			if resp.StatusCode == http.StatusOK {
+			} else if resp.StatusCode == http.StatusOK {
 				scanner := bufio.NewScanner(resp.Body)
 				// Minified files can hold lines over the 64KB default.
 				scanner.Buffer(nil, 10*1024*1024+1)
