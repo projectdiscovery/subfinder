@@ -108,3 +108,28 @@ func TestSitedossierFollowsNextLinkOfHyphenatedDomain(t *testing.T) {
 		})
 	}
 }
+
+func TestSitedossierRejectsHostConfusionNextLink(t *testing.T) {
+	for _, href := range []string{".evil.example/list", "//evil.example/list", "evil.example/list"} {
+		t.Run(href, func(t *testing.T) {
+			var hosts []string
+			transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				hosts = append(hosts, req.URL.Host)
+				body := `a.example.com <a href="` + href + `"><b>Show next</b></a>`
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: req}, nil
+			})
+			extractor, err := subscraping.NewSubdomainExtractor("example.com")
+			require.NoError(t, err)
+			session := &subscraping.Session{Client: &http.Client{Transport: transport}, RequestLimiter: immediateLimiter{}, Extractor: extractor}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			ctx = context.WithValue(ctx, subscraping.CtxSourceArg, "sitedossier")
+
+			source := &Source{}
+			for range source.Run(ctx, "example.com", session) {
+			}
+			require.Equal(t, []string{"www.sitedossier.com"}, hosts, "unexpected host contacted for href %q", href)
+		})
+	}
+}
