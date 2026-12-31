@@ -93,10 +93,16 @@ func TestSecuritytrailsReportsPlanLimit(t *testing.T) {
 	require.EqualError(t, results[2].Error, "results truncated at 2 of 5 subdomains by the plan limit")
 }
 
-func TestSecuritytrailsEscapesScrollAndDomainAndStopsRepeatedScroll(t *testing.T) {
+func TestSecuritytrailsEscapesScrollAndDomainAndStopsOnEmptyPage(t *testing.T) {
 	var seenPaths []string
 	var postBodies []string
 	var scrollHits int
+	var hosts []string
+	pages := [][]map[string]string{
+		{{"hostname": "b.example.com"}},
+		{{"hostname": "c.example.com"}},
+		{},
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seenPaths = append(seenPaths, r.URL.EscapedPath())
 		if r.Method == http.MethodPost {
@@ -108,19 +114,20 @@ func TestSecuritytrailsEscapesScrollAndDomainAndStopsRepeatedScroll(t *testing.T
 				postBodies = append(postBodies, payload["query"].(string))
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"meta": map[string]any{"scroll_id": "../../other?x=1"},
+				"meta":    map[string]any{"scroll_id": "../../other?x=1"},
 				"records": []map[string]string{{"hostname": "a.example.com"}},
 			})
 			return
 		}
-		scrollHits++
-		if scrollHits >= 4 {
+		if scrollHits >= len(pages) {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
+		records := pages[scrollHits]
+		scrollHits++
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"meta": map[string]any{"scroll_id": "../../other?x=1"},
-			"records": []map[string]string{{"hostname": "b.example.com"}},
+			"meta":    map[string]any{"scroll_id": "../../other?x=1"},
+			"records": records,
 		})
 	}))
 	t.Cleanup(server.Close)
@@ -135,10 +142,14 @@ func TestSecuritytrailsEscapesScrollAndDomainAndStopsRepeatedScroll(t *testing.T
 	ctx := context.WithValue(context.Background(), subscraping.CtxSourceArg, "securitytrails")
 	s := &Source{}
 	s.AddApiKeys([]string{"k"})
-	for range s.Run(ctx, `example.com"}`, session) {
+	for res := range s.Run(ctx, `example.com"}`, session) {
+		require.NotEqual(t, subscraping.Error, res.Type, res.Error)
+		hosts = append(hosts, res.Value)
 	}
-	require.Equal(t, []string{"/v1/domains/list", "/v1/scroll/..%2F..%2Fother%3Fx=1"}, seenPaths)
-	require.Equal(t, 1, scrollHits, "repeated scroll_id must stop pagination")
+	escapedScroll := "/v1/scroll/..%2F..%2Fother%3Fx=1"
+	require.Equal(t, []string{"/v1/domains/list", escapedScroll, escapedScroll, escapedScroll}, seenPaths)
+	require.Equal(t, 3, scrollHits, "pagination must continue on repeated scroll_id until an empty page")
+	require.Equal(t, []string{"a.example.com", "b.example.com", "c.example.com"}, hosts)
 	require.NotEqual(t, "INVALID_JSON", postBodies[0], "domain must not break JSON body")
 	require.Equal(t, `apex_domain='example.com"}'`, postBodies[0])
 }

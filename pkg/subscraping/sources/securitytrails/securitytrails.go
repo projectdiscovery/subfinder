@@ -65,7 +65,6 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 		maxResults := session.MaxResults
 
 		var scrollId string
-		seenScrollIDs := make(map[string]struct{})
 		// forbidden is set when any key in one request returned 403, even if a
 		// later key's response is the one returned.
 		var forbidden bool
@@ -193,13 +192,11 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 
 			scrollId = securityTrailsResponse.Meta.ScrollID
 
-			if scrollId == "" {
+			// SecurityTrails usually returns the same scroll_id on every page,
+			// so stop on a page without records rather than on a repeated ID.
+			if scrollId == "" || len(securityTrailsResponse.Records) == 0 {
 				break
 			}
-			if _, seen := seenScrollIDs[scrollId]; seen {
-				break
-			}
-			seenScrollIDs[scrollId] = struct{}{}
 		}
 	}()
 
