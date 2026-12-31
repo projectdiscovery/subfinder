@@ -367,6 +367,33 @@ func TestEnumerateMultipleDomainsThreadBounds(t *testing.T) {
 	}
 }
 
+func TestRunEnumerationRejectsInputListAsOutput(t *testing.T) {
+	for _, directory := range []bool{false, true} {
+		t.Run(fmt.Sprintf("directory=%v", directory), func(t *testing.T) {
+			dir := t.TempDir()
+			list := filepath.Join(dir, "example.com.txt")
+			if err := os.WriteFile(list, []byte("example.com\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			r := delayedRunner(t, 1, &delayedSource{})
+			r.options.DomainsFile = list
+			r.options.Output = io.Discard
+			if directory {
+				r.options.OutputDirectory = dir
+			} else {
+				r.options.OutputFile = list
+			}
+
+			if err := r.RunEnumeration(); err == nil || !strings.Contains(err.Error(), "is the input list") {
+				t.Errorf("error=%v", err)
+			}
+			if data, err := os.ReadFile(list); err != nil || string(data) != "example.com\n" {
+				t.Errorf("input list changed: %q, %v", data, err)
+			}
+		})
+	}
+}
+
 func TestEnumerateMultipleDomainsOutputPreflight(t *testing.T) {
 	for _, directory := range []bool{false, true} {
 		t.Run(fmt.Sprint(directory), func(t *testing.T) {

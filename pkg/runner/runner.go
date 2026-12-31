@@ -268,7 +268,9 @@ scan:
 		// Validate destinations before spending provider requests. Open the shared
 		// output only after the first accepted domain so empty input has no effects.
 		if options.OutputFile != "" && sharedFile == nil {
-			sharedFile, err = NewOutputWriter(options.JSON).createFile(options.OutputFile, true)
+			if err = checkNotInputList(options.DomainsFile, options.OutputFile); err == nil {
+				sharedFile, err = NewOutputWriter(options.JSON).createFile(options.OutputFile, true)
+			}
 			if err != nil {
 				fail(err)
 				break
@@ -282,9 +284,15 @@ scan:
 				suffix = ".json"
 			}
 
+			name := path.Join(options.OutputDirectory, domain+suffix)
+			if err := checkNotInputList(options.DomainsFile, name); err != nil {
+				fail(err)
+				break
+			}
+
 			batch.outputMu.Lock()
 
-			file, openErr := NewOutputWriter(options.JSON).createFile(path.Join(options.OutputDirectory, domain+suffix), true)
+			file, openErr := NewOutputWriter(options.JSON).createFile(name, true)
 			if openErr == nil {
 				openErr = file.Close()
 			}
@@ -356,4 +364,16 @@ func isLegacyIPv4(s string) bool {
 		}
 	}
 	return true
+}
+
+// checkNotInputList reports an error when the results would go to the list being read.
+func checkNotInputList(list, output string) error {
+	in, err := os.Stat(list)
+	if err != nil {
+		return nil
+	}
+	if out, err := os.Stat(output); err == nil && os.SameFile(in, out) {
+		return fmt.Errorf("output file %s is the input list", output)
+	}
+	return nil
 }
