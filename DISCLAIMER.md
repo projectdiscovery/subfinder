@@ -6,6 +6,7 @@ Subfinder leverages multiple open APIs, it is developed for individuals to help 
 - CommonCrawl: https://commoncrawl.org/terms-of-use/full
 - certspotter: https://sslmate.com/terms
 - crt.name: https://crt.name/
+- TLS-CT: https://huggingface.co/datasets/miniopendata/tls-ct
 - dnsdumpster: https://hackertarget.com/terms
 - Google Transparency: https://policies.google.com/terms
 - Hexawatch: https://hexawatch.eu/
