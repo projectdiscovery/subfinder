@@ -208,3 +208,28 @@ func TestFinalNDJSONLineWithoutTrailingNewline(t *testing.T) {
 	assert.Equal(t, []string{"c.example.com"}, subs)
 	assert.Equal(t, tracker.opened.Load(), tracker.closed.Load())
 }
+
+// TestBlankNDJSONLinesAreSkipped verifies empty and whitespace-only NDJSON lines
+// (including a trailing whitespace-only chunk at EOF) are ignored without error.
+func TestBlankNDJSONLinesAreSkipped(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/dnsdb/v2/rate_limit" {
+			_, _ = w.Write([]byte(`{"rate":{"offset_max":"10000"}}`))
+			return
+		}
+		_, _ = w.Write([]byte("\n  \t \n{\"cond\":\"\",\"obj\":{\"rrname\":\"d.example.com.\"}}\n\n{\"cond\":\"succeeded\"}\n   "))
+	}))
+	t.Cleanup(server.Close)
+
+	target, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	tracker := &bodyTracker{target: target}
+
+	source := &Source{}
+	source.AddApiKeys([]string{"test-key"})
+	subs, errs := runSource(t, source, newTestSession(t, tracker, 0), "example.com")
+
+	assert.Empty(t, errs)
+	assert.Equal(t, []string{"d.example.com"}, subs)
+	assert.Equal(t, tracker.opened.Load(), tracker.closed.Load())
+}
