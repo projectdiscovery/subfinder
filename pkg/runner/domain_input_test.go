@@ -117,6 +117,69 @@ func TestEnumerateSingleDomainNormalizesInput(t *testing.T) {
 	require.Equal(t, []string{"_dmarc.xn--mnchen-3ya.de", "a.xn--mnchen-3ya.de", "b.xn--mnchen-3ya.de"}, sortedLines(out.String()))
 }
 
+func TestEnumerateSingleDomainDropsPort(t *testing.T) {
+	tests := []struct {
+		name      string
+		input     string
+		hosts     []string
+		wantAsked string
+		wantOut   []string
+	}{
+		{
+			name:      "domain with port",
+			input:     "example.com:8443",
+			hosts:     []string{"a.example.com"},
+			wantAsked: "example.com",
+			wantOut:   []string{"a.example.com"},
+		},
+		{
+			name:      "url with port and path",
+			input:     "https://example.com:8443/path",
+			hosts:     []string{"a.example.com"},
+			wantAsked: "example.com",
+			wantOut:   []string{"a.example.com"},
+		},
+		{
+			name:      "uppercase trailing dot with port",
+			input:     "EXAMPLE.COM.:8443",
+			hosts:     []string{"a.example.com"},
+			wantAsked: "example.com",
+			wantOut:   []string{"a.example.com"},
+		},
+		{
+			name:      "ipv4 with port",
+			input:     "8.8.8.8:53",
+			hosts:     []string{},
+			wantAsked: "8.8.8.8",
+			wantOut:   nil,
+		},
+		{
+			name:      "non-numeric port stays invalid",
+			input:     "example.com:abc",
+			hosts:     []string{"a.example.com"},
+			wantAsked: "example.com:abc",
+			wantOut:   nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			source := &countingSource{name: "test-single-port", hosts: tt.hosts}
+			runner := newCountingRunner(t, source, &Options{})
+
+			var out strings.Builder
+			_, err := runner.EnumerateSingleDomainWithCtx(context.Background(), tt.input, []io.Writer{&out})
+			require.NoError(t, err)
+			require.Equal(t, []string{tt.wantAsked}, source.domains())
+			if len(tt.wantOut) == 0 {
+				require.Empty(t, strings.TrimSpace(out.String()))
+			} else {
+				require.Equal(t, tt.wantOut, sortedLines(out.String()))
+			}
+		})
+	}
+}
+
 // The same domain listed twice, or spelled with a trailing dot, mixed case or a
 // leading wildcard, is one enumeration: repeating it spends the provider quota
 // again and writes every host again.
