@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"sync"
 	"time"
@@ -51,7 +52,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 
 		resp, err := keys.Do(session, func(key string) (*http.Response, error) {
 			stats.Requests++
-			return session.Get(ctx, fmt.Sprintf("https://fullhunt.io/api/v1/domain/%s/subdomains", domain), "", map[string]string{"X-API-KEY": key})
+			return session.Get(ctx, buildSubdomainsURL(domain), "", map[string]string{"X-API-KEY": key})
 		})
 		if err != nil {
 			results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
@@ -80,6 +81,10 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 	}()
 
 	return results
+}
+
+func buildSubdomainsURL(domain string) string {
+	return fmt.Sprintf("https://fullhunt.io/api/v1/domain/%s/subdomains", url.PathEscape(domain))
 }
 
 // Name returns the name of the source
