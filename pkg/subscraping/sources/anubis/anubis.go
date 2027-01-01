@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -34,7 +35,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 		}(time.Now())
 
 		stats.Requests++
-		resp, err := session.SimpleGet(ctx, fmt.Sprintf("https://anubisdb.com/anubis/subdomains/%s", domain))
+		resp, err := session.SimpleGet(ctx, buildSubdomainsURL(domain))
 		if err != nil {
 			results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
 			stats.Errors++
@@ -70,6 +71,10 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 	}()
 
 	return results
+}
+
+func buildSubdomainsURL(domain string) string {
+	return fmt.Sprintf("https://anubisdb.com/anubis/subdomains/%s", url.PathEscape(domain))
 }
 
 // Name returns the name of the source
