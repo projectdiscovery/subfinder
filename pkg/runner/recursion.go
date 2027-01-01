@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/projectdiscovery/gologger"
@@ -31,6 +32,13 @@ func (r *Runner) enumerate(ctx context.Context, domain string) (<-chan subscrapi
 
 	go func() {
 		defer close(results)
+		interrupted := &interruptedSources{}
+		defer func(ctx context.Context) {
+			// A caller that stopped the run itself knows the results are partial.
+			if ctx.Err() == nil {
+				interrupted.report(domain, maxEnumTime)
+			}
+		}(ctx)
 		ctx, cancel := context.WithTimeout(ctx, maxEnumTime)
 		defer cancel()
 
@@ -48,7 +56,7 @@ func (r *Runner) enumerate(ctx context.Context, domain string) (<-chan subscrapi
 		}
 
 		hosts := make(map[string]struct{})
-		r.forward(ctx, r.passiveAgent, domain, maxEnumTime, limiter, results, func(host string) {
+		r.forward(ctx, r.passiveAgent, domain, maxEnumTime, limiter, results, interrupted, func(host string) {
 			if strings.HasSuffix(host, "."+domain) {
 				hosts[host] = struct{}{}
 			}
@@ -64,20 +72,49 @@ func (r *Runner) enumerate(ctx context.Context, domain string) (<-chan subscrapi
 				return
 			}
 			gologger.Info().Msgf("Enumerating subdomains for sub-zone %s\n", zone)
-			r.forward(ctx, agent, zone, maxEnumTime, limiter, results, nil)
+			r.forward(ctx, agent, zone, maxEnumTime, limiter, results, interrupted, nil)
 			addStatistics(stats, agent.GetStatistics())
 		}
 	}()
 	return results, stats
 }
 
-func (r *Runner) forward(ctx context.Context, agent *passive.Agent, domain string, maxEnumTime time.Duration, limiter subscraping.RequestLimiter, results chan<- subscraping.Result, onHost func(string)) {
-	for result := range agent.EnumerateSubdomainsWithCtx(ctx, domain, r.options.Proxy, r.options.RateLimit, r.options.Timeout, maxEnumTime, passive.WithCustomRateLimit(r.rateLimit), passive.WithMaxResults(r.options.MaxResults), passive.WithMaxResponseBodySize(int64(r.options.MaxResponseBodySize)), passive.WithRateLimiter(limiter)) {
+func (r *Runner) forward(ctx context.Context, agent *passive.Agent, domain string, maxEnumTime time.Duration, limiter subscraping.RequestLimiter, results chan<- subscraping.Result, interrupted *interruptedSources, onHost func(string)) {
+	for result := range agent.EnumerateSubdomainsWithCtx(ctx, domain, r.options.Proxy, r.options.RateLimit, r.options.Timeout, maxEnumTime, passive.WithCustomRateLimit(r.rateLimit), passive.WithMaxResults(r.options.MaxResults), passive.WithMaxResponseBodySize(int64(r.options.MaxResponseBodySize)), passive.WithRateLimiter(limiter), passive.WithInterruptedCallback(interrupted.add)) {
 		if onHost != nil && result.Type == subscraping.Subdomain {
 			onHost(sourceSubdomain(result.Value))
 		}
 		results <- result
 	}
+}
+
+// interruptedSources collects the sources that -max-time stopped before they
+// finished.
+type interruptedSources struct {
+	mu    sync.Mutex
+	names map[string]struct{}
+}
+
+func (i *interruptedSources) add(source string) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.names == nil {
+		i.names = make(map[string]struct{})
+	}
+	i.names[source] = struct{}{}
+}
+
+// report names the collected sources, so that a list cut short by the time limit
+// is not taken for a complete one. It logs at the level of the "Found" line,
+// because warnings are only shown with -v.
+func (i *interruptedSources) report(domain string, maxEnumTime time.Duration) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if len(i.names) == 0 {
+		return
+	}
+	names := strings.Join(slices.Sorted(maps.Keys(i.names)), ", ")
+	gologger.Info().Msgf("Results for %s may be incomplete, -max-time (%s) was reached before these sources finished: %s\n", domain, maxEnumTime, names)
 }
 
 // busiestZones returns up to limit sub-zones of domain with the most hosts

@@ -2,6 +2,7 @@ package passive
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -18,6 +19,7 @@ type EnumerationOptions struct {
 	customRateLimiter   *subscraping.CustomRateLimit
 	maxResults          int
 	maxResponseBodySize int64
+	onInterrupted       func(source string)
 }
 
 type EnumerateOption func(opts *EnumerationOptions)
@@ -50,6 +52,17 @@ func WithMaxResults(maxResults int) EnumerateOption {
 func WithMaxResponseBodySize(maxResponseBodySize int64) EnumerateOption {
 	return func(opts *EnumerationOptions) {
 		opts.maxResponseBodySize = maxResponseBodySize
+	}
+}
+
+// WithInterruptedCallback sets a function that receives the name of each source
+// that was still running when maxEnumTime, or an earlier deadline of the
+// context, ran out, so its results are partial. It is not called for a canceled
+// context. Calls can be concurrent, and all of them return before the results
+// channel is closed.
+func WithInterruptedCallback(onInterrupted func(source string)) EnumerateOption {
+	return func(opts *EnumerationOptions) {
+		opts.onInterrupted = onInterrupted
 	}
 }
 
@@ -112,6 +125,13 @@ func (a *Agent) EnumerateSubdomainsWithCtx(ctx context.Context, domain string, p
 			wg.Add(1)
 			go func(source subscraping.Source) {
 				defer wg.Done()
+				defer func() {
+					// The source has closed its channel by now, so one that finished
+					// in time sees no error here.
+					if enumerateOptions.onInterrupted != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+						enumerateOptions.onInterrupted(source.Name())
+					}
+				}()
 				ctxWithValue := context.WithValue(ctx, subscraping.CtxSourceArg, source.Name())
 				sourceResults := source.Run(ctxWithValue, domain, session)
 				for resp := range sourceResults {
