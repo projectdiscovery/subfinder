@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -39,12 +40,8 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			close(results)
 		}(time.Now())
 
-		htSearchUrl := fmt.Sprintf("https://api.hackertarget.com/hostsearch/?q=%s", domain)
 		search := func(key string) (*http.Response, error) {
-			searchURL := htSearchUrl
-			if key != "" {
-				searchURL = fmt.Sprintf("%s&apikey=%s", htSearchUrl, key)
-			}
+			searchURL := buildSearchURL(domain, key)
 			stats.Requests++
 			return session.SimpleGet(ctx, searchURL)
 		}
@@ -101,6 +98,14 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 	}()
 
 	return results
+}
+
+func buildSearchURL(domain, key string) string {
+	searchURL := fmt.Sprintf("https://api.hackertarget.com/hostsearch/?q=%s", url.QueryEscape(domain))
+	if key != "" {
+		searchURL = fmt.Sprintf("%s&apikey=%s", searchURL, url.QueryEscape(key))
+	}
+	return searchURL
 }
 
 // Name returns the name of the source
