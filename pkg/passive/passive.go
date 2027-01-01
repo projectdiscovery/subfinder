@@ -56,9 +56,10 @@ func WithMaxResponseBodySize(maxResponseBodySize int64) EnumerateOption {
 }
 
 // WithInterruptedCallback sets a function that receives the name of each source
-// that was still running when maxEnumTime ran out, so its results are partial.
-// It is not called for a canceled context. Calls can be concurrent, and all of
-// them return before the results channel is closed.
+// that was still running when maxEnumTime, or an earlier deadline of the
+// context, ran out, so its results are partial. It is not called for a canceled
+// context. Calls can be concurrent, and all of them return before the results
+// channel is closed.
 func WithInterruptedCallback(onInterrupted func(source string)) EnumerateOption {
 	return func(opts *EnumerationOptions) {
 		opts.onInterrupted = onInterrupted
