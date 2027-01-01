@@ -1,0 +1,12 @@
+package bevigil
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+func TestBuildSubdomainsURLEscapesDomain(t *testing.T) {
+	got := buildSubdomainsURL("example.com/../../admin?x=1#frag")
+	assert.Equal(t, "https://osint.bevigil.com/api/example.com%2F..%2F..%2Fadmin%3Fx=1%23frag/subdomains/", got)
+}

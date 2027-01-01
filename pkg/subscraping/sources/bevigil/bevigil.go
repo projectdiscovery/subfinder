@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"sync"
 	"time"
@@ -47,7 +48,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			return
 		}
 
-		getUrl := fmt.Sprintf("https://osint.bevigil.com/api/%s/subdomains/", domain)
+		getUrl := buildSubdomainsURL(domain)
 
 		resp, err := keys.Do(session, func(key string) (*http.Response, error) {
 			stats.Requests++
@@ -89,6 +90,10 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 
 	}()
 	return results
+}
+
+func buildSubdomainsURL(domain string) string {
+	return fmt.Sprintf("https://osint.bevigil.com/api/%s/subdomains/", url.PathEscape(domain))
 }
 
 func (s *Source) Name() string {
