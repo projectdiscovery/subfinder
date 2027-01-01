@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"sync"
 	"time"
@@ -54,7 +55,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 
 		resp, err := keys.Do(session, func(key string) (*http.Response, error) {
 			stats.Requests++
-			return session.Get(ctx, fmt.Sprintf("https://api.dnsdumpster.com/domain/%s", domain), "", map[string]string{"X-API-Key": key})
+			return session.Get(ctx, buildDomainURL(domain), "", map[string]string{"X-API-Key": key})
 		})
 		if err != nil {
 			results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
@@ -85,6 +86,10 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 	}()
 
 	return results
+}
+
+func buildDomainURL(domain string) string {
+	return fmt.Sprintf("https://api.dnsdumpster.com/domain/%s", url.PathEscape(domain))
 }
 
 // Name returns the name of the source
