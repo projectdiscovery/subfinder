@@ -93,3 +93,20 @@ func TestHackertargetReportsReadError(t *testing.T) {
 	require.Len(t, errs, 1)
 	assert.ErrorIs(t, errs[0], bufio.ErrTooLong)
 }
+
+func TestBuildSearchURLEscapesQueryValues(t *testing.T) {
+	got := buildSearchURL("example.com&extra=1", "key+with&special=chars#frag")
+	parsed, err := url.Parse(got)
+	require.NoError(t, err)
+
+	q := parsed.Query()
+	assert.Equal(t, "example.com&extra=1", q.Get("q"))
+	assert.Equal(t, "key+with&special=chars#frag", q.Get("apikey"))
+	assert.Empty(t, q.Get("extra"))
+	assert.Empty(t, parsed.Fragment)
+
+	noKey, err := url.Parse(buildSearchURL("example.com", ""))
+	require.NoError(t, err)
+	assert.Equal(t, "example.com", noKey.Query().Get("q"))
+	assert.False(t, noKey.Query().Has("apikey"))
+}
