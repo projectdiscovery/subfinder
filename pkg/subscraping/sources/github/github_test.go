@@ -282,3 +282,49 @@ func TestGithubKeepsTextMatchesOn404(t *testing.T) {
 	require.Empty(t, errs)
 	require.Equal(t, []string{"api.example.com"}, subdomains)
 }
+
+// Lines containing literal '%' (e.g. format strings, SQL LIKE clauses, CSS)
+// cause url.QueryUnescape to fail and return "", silently dropping subdomains.
+func TestGithubExtractsSubdomainsFromLinesWithPercent(t *testing.T) {
+	extractor, err := subscraping.NewSubdomainExtractor("example.com")
+	require.NoError(t, err)
+
+	cases := []struct {
+		name  string
+		input string
+		want  []string
+	}{
+		{
+			name:  "printf format string",
+			input: `fmt.Printf("host=%s\n", "api.example.com")`,
+			want:  []string{"api.example.com"},
+		},
+		{
+			name:  "css percentage and escaped newline",
+			input: `width: 100%;\nhttps://dev.example.com`,
+			want:  []string{"dev.example.com"},
+		},
+		{
+			name:  "valid percent encoding still unescapes",
+			input: `https%3A%2F%2Fapp.example.com`,
+			want:  []string{"app.example.com"},
+		},
+		{
+			name:  "mixed literal percent and encoded url",
+			input: `100% https%3A%2F%2Fapp.example.com`,
+			want:  []string{"app.example.com"},
+		},
+		{
+			name:  "trailing percent preserved",
+			input: `api.example.com 50%`,
+			want:  []string{"api.example.com"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := extractSubdomains(extractor, tc.input)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}

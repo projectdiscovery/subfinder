@@ -286,9 +286,53 @@ func (s *Source) processItems(ctx context.Context, items []item, name string, se
 	return nil
 }
 
+func hexValue(b byte) (byte, bool) {
+	switch {
+	case b >= '0' && b <= '9':
+		return b - '0', true
+	case b >= 'a' && b <= 'f':
+		return b - 'a' + 10, true
+	case b >= 'A' && b <= 'F':
+		return b - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
+
+// unescapeLenient decodes valid %XX sequences and '+' while preserving
+// malformed '%' literals (e.g. "100%", "%s") so mixed lines do not lose
+// subdomains or leak encoded delimiters like "%2F" into hostnames.
+func unescapeLenient(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '+':
+			b.WriteByte(' ')
+		case '%':
+			if i+2 < len(s) {
+				if hi, ok1 := hexValue(s[i+1]); ok1 {
+					if lo, ok2 := hexValue(s[i+2]); ok2 {
+						b.WriteByte((hi << 4) | lo)
+						i += 2
+						continue
+					}
+				}
+			}
+			b.WriteByte('%')
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}
+
 // Normalize content before matching: query unescape, and turn tabs and new line chars into spaces
 func normalizeContent(content string) string {
-	normalizedContent, _ := url.QueryUnescape(content)
+	normalizedContent, err := url.QueryUnescape(content)
+	if err != nil {
+		normalizedContent = unescapeLenient(content)
+	}
 	// Escaped whitespace separates hosts. Deleting it would join a host with
 	// the text after it, so the extractor would reject the host.
 	normalizedContent = strings.ReplaceAll(normalizedContent, "\\t", " ")
