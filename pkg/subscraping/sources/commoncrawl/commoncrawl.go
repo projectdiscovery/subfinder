@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -140,6 +141,12 @@ func (s *Source) getSubdomains(ctx context.Context, searchURL, domain string, se
 			stats.Requests++
 			resp, err := session.Get(ctx, fmt.Sprintf("%s?url=*.%s", searchURL, domain), "", headers)
 			if err != nil {
+				// The index answers 404 when it has no captures of the domain,
+				// so the indexes of the other years still have to be searched.
+				if resp != nil && resp.StatusCode == http.StatusNotFound {
+					session.DiscardHTTPResponse(resp)
+					return true
+				}
 				results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
 				stats.Errors++
 				session.DiscardHTTPResponse(resp)
