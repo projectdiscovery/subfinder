@@ -109,3 +109,39 @@ func TestCommoncrawlReadsLineAtLimit(t *testing.T) {
 	assert.Empty(t, errs)
 	assert.Equal(t, []string{"long.example.com", "after.example.com"}, subs)
 }
+
+// serveYears lists one index per searched year. The newest year's index answers
+// with a capture and every other one with the given status.
+func serveYears(t *testing.T, status int) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/collinfo.json" {
+			var indexes []string
+			for i := range maxYearsBack {
+				indexes = append(indexes, fmt.Sprintf(`{"id":"CC-MAIN-%d-01","cdx-api":"https://index.commoncrawl.org/CC-MAIN-%d-01-index"}`, year-i, year-i))
+			}
+			_, _ = fmt.Fprintf(w, "[%s]", strings.Join(indexes, ","))
+			return
+		}
+		if r.URL.Path == fmt.Sprintf("/CC-MAIN-%d-01-index", year) {
+			_, _ = fmt.Fprintln(w, "https://found.example.com/")
+			return
+		}
+		w.WriteHeader(status)
+		_, _ = fmt.Fprint(w, `{"message": "No Captures found for: *.example.com"}`)
+	}
+}
+
+// An index without captures of the domain answers 404. The other indexes must
+// still be searched, and the empty one is not an error.
+func TestCommoncrawlSearchesPastIndexWithoutCaptures(t *testing.T) {
+	subs, errs := run(t, serveYears(t, http.StatusNotFound))
+	assert.Empty(t, errs)
+	assert.Equal(t, []string{"found.example.com"}, subs)
+}
+
+// Any other failure is still reported and ends the run.
+func TestCommoncrawlStopsOnServerError(t *testing.T) {
+	_, errs := run(t, serveYears(t, http.StatusServiceUnavailable))
+	require.Len(t, errs, 1)
+}
