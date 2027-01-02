@@ -154,6 +154,10 @@ func (s *Source) Statistics() subscraping.Statistics {
 
 // runSubsource queries a specific driftnet endpoint for subdomains and sends results to the channel
 func (s *Source) runSubsource(ctx context.Context, domain string, session *subscraping.Session, results chan subscraping.Result, wg *sync.WaitGroup, dedupe *sync.Map, epConfig endpointConfig, run *runState) {
+	// Runs after the response is closed, because the last one to finish ends the
+	// run.
+	defer wg.Done()
+
 	// Request
 	requestURL := fmt.Sprintf("%s%s?%s%s&summarize=host&summary_context=%s&summary_limit=%d", baseURL, epConfig.endpoint, epConfig.param, url.QueryEscape(domain), epConfig.context, summaryLimit)
 	resp, err := run.keys.Do(session, func(key string) (*http.Response, error) {
@@ -173,8 +177,6 @@ func (s *Source) runSubsource(ctx context.Context, domain string, session *subsc
 			results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
 			run.errors.Add(1)
 		}
-
-		wg.Done()
 		return
 	}
 
@@ -184,8 +186,6 @@ func (s *Source) runSubsource(ctx context.Context, domain string, session *subsc
 			results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: fmt.Errorf("request failed with status %d", resp.StatusCode)}
 			run.errors.Add(1)
 		}
-
-		wg.Done()
 		return
 	}
 
@@ -196,14 +196,12 @@ func (s *Source) runSubsource(ctx context.Context, domain string, session *subsc
 	if err != nil {
 		results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
 		run.errors.Add(1)
-		wg.Done()
 		return
 	}
 
 	for subdomain := range summary.Summary.Values {
 		select {
 		case <-ctx.Done():
-			wg.Done()
 			return
 		default:
 		}
@@ -214,14 +212,10 @@ func (s *Source) runSubsource(ctx context.Context, domain string, session *subsc
 		if _, present := dedupe.LoadOrStore(strings.ToLower(subdomain), true); !present {
 			select {
 			case <-ctx.Done():
-				wg.Done()
 				return
 			case results <- subscraping.Result{Source: s.Name(), Type: subscraping.Subdomain, Value: subdomain}:
 				run.results.Add(1)
 			}
 		}
 	}
-
-	// Complete!
-	wg.Done()
 }
