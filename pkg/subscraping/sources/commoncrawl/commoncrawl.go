@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,24 +68,7 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 		}
 		session.DiscardHTTPResponse(resp)
 
-		years := make([]string, 0)
-		for i := range maxYearsBack {
-			years = append(years, strconv.Itoa(year-i))
-		}
-
-		searchIndexes := make(map[string]string)
-		for _, year := range years {
-			for _, index := range indexes {
-				if strings.Contains(index.ID, year) {
-					if _, ok := searchIndexes[year]; !ok {
-						searchIndexes[year] = index.APIURL
-						break
-					}
-				}
-			}
-		}
-
-		for _, apiURL := range searchIndexes {
+		for _, apiURL := range searchIndexes(indexes) {
 			further := s.getSubdomains(ctx, apiURL, domain, session, results, &stats)
 			if !further {
 				break
@@ -93,6 +77,33 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 	}()
 
 	return results
+}
+
+// searchIndexes returns the API URL of the newest index of each of the last
+// maxYearsBack years, newest first. The indexes are sorted, newest first.
+func searchIndexes(indexes []indexResponse) []string {
+	newest := func(year int) (string, bool) {
+		for _, index := range indexes {
+			if strings.Contains(index.ID, strconv.Itoa(year)) {
+				return index.APIURL, true
+			}
+		}
+		return "", false
+	}
+
+	// the first crawl of a year is published weeks after the year has started, and
+	// until then the year before is the last one to search
+	endYear := year
+	if _, ok := newest(endYear); !ok {
+		endYear--
+	}
+	apiURLs := make([]string, 0, maxYearsBack)
+	for i := range maxYearsBack {
+		if apiURL, ok := newest(endYear - i); ok {
+			apiURLs = append(apiURLs, apiURL)
+		}
+	}
+	return apiURLs
 }
 
 // Name returns the name of the source
@@ -127,6 +138,7 @@ func (s *Source) Statistics() subscraping.Statistics {
 	return s.stats
 }
 
+// getSubdomains searches one index. It reports whether to go on with the next one.
 func (s *Source) getSubdomains(ctx context.Context, searchURL, domain string, session *subscraping.Session, results chan subscraping.Result, stats *subscraping.Statistics) bool {
 	// Honor an optional per-source result limit (0 = no limit) so a single
 	// domain can't trigger scanning every index to the end.
@@ -140,10 +152,14 @@ func (s *Source) getSubdomains(ctx context.Context, searchURL, domain string, se
 			stats.Requests++
 			resp, err := session.Get(ctx, fmt.Sprintf("%s?url=*.%s", searchURL, domain), "", headers)
 			if err != nil {
-				results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
-				stats.Errors++
+				// an index without captures of the domain answers with a 404
+				if resp == nil || resp.StatusCode != http.StatusNotFound {
+					results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
+					stats.Errors++
+				}
 				session.DiscardHTTPResponse(resp)
-				return false
+				// the other indexes can still have results, but they share the rate limit
+				return ctx.Err() == nil && (resp == nil || resp.StatusCode != http.StatusTooManyRequests)
 			}
 
 			scanner := bufio.NewScanner(resp.Body)
